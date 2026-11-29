@@ -81,6 +81,7 @@ describe('MCP board server with OAuth', () => {
           code_challenge_method: 'S256',
           state: 'state-123',
           scope: 'board',
+          csrf: session.csrf,
           decision: 'allow',
         }).toString(),
       ),
@@ -217,6 +218,7 @@ describe('MCP board server with OAuth', () => {
           code_challenge_method: 'S256',
           state: 'native-state',
           scope: 'board',
+          csrf: admin.csrf,
           decision: 'allow',
         }).toString(),
       ),
@@ -229,6 +231,25 @@ describe('MCP board server with OAuth', () => {
     });
     assert.equal(decision.status, 303, decision.text);
     assert.match(decision.headers.get('location') ?? '', /^http:\/\/127\.0\.0\.1:49812\/callback\?code=/);
+
+    // The form itself carries the CSRF token, so a missing one is rejected even
+    // though the Origin check no longer applies to the consent endpoint.
+    const withoutCsrf = await admin.request('/oauth/authorize/decision', {
+      method: 'POST',
+      raw: Buffer.from(
+        new URLSearchParams({
+          response_type: 'code',
+          client_id: nativeClientId,
+          redirect_uri: 'http://127.0.0.1:49812/callback',
+          code_challenge: challengeFor(verifier),
+          code_challenge_method: 'S256',
+          scope: 'board',
+          decision: 'allow',
+        }).toString(),
+      ),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    assert.equal(withoutCsrf.status, 403, withoutCsrf.text);
   });
 
   it('initializes the session, lists the board tools and exposes the board', async () => {

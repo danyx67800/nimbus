@@ -67,13 +67,30 @@ export function isAllowedOrigin(req: FastifyRequest, origin: string, config: Con
     const parsed = new URL(origin);
     if (parsed.username || parsed.password) return false;
     if (expected.has(parsed.origin)) return true;
+    // Proxies sometimes preserve the public host but rewrite the scheme, so a
+    // same-host origin still belongs to this instance.
+    for (const value of expected) {
+      try {
+        if (new URL(value).host === parsed.host) return true;
+      } catch {
+        // ignore malformed expected origin
+      }
+    }
     return config.extraOrigins.includes(parsed.origin);
   } catch {
     return false;
   }
 }
 
-const ORIGIN_EXEMPT = new Set(['/mcp', '/oauth/token', '/oauth/register', '/oauth/revoke']);
+// The OAuth consent form is exempt from the Origin check because a proxy may
+// rewrite Host/scheme; it carries its own CSRF token instead.
+const ORIGIN_EXEMPT = new Set([
+  '/mcp',
+  '/oauth/token',
+  '/oauth/register',
+  '/oauth/revoke',
+  '/oauth/authorize/decision',
+]);
 
 export function enforceOrigin(req: FastifyRequest, config: Config): void {
   if (SAFE_METHODS.has(req.method)) return;

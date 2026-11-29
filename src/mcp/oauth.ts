@@ -6,7 +6,7 @@ import { constantTimeEqual, randomToken, sha256Hex } from '../crypto.js';
 import type { Db } from '../db.js';
 import { badRequest, forbidden } from '../errors.js';
 import { enforceRate, parseBody } from '../http/helpers.js';
-import { requestPublicOrigin, requireAuth } from '../http/security.js';
+import { csrfForSession, requestPublicOrigin, requireAuth } from '../http/security.js';
 import { escapeHtml, newId, nowMs, sanitizePlainText } from '../util.js';
 
 const SCOPES = ['board'];
@@ -264,6 +264,7 @@ function authorizePage(
   client: ClientRow,
   params: AuthorizeParams,
   user: { username: string; display_name: string },
+  csrf: string,
 ): string {
   const hidden = [
     ['response_type', 'code'],
@@ -273,6 +274,7 @@ function authorizePage(
     ['code_challenge_method', 'S256'],
     ['state', params.state],
     ['scope', params.scope],
+    ['csrf', csrf],
   ]
     .map(([name, value]) => `<input type="hidden" name="${escapeHtml(name ?? '')}" value="${escapeHtml(value ?? '')}">`)
     .join('');
@@ -411,15 +413,30 @@ export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): vo
       .header('Cache-Control', 'no-store')
       .type('text/html; charset=utf-8')
       .send(
-        authorizePage(req.cspNonce, client, params, {
-          username: req.auth.user.username,
-          display_name: req.auth.user.display_name,
-        }),
+        authorizePage(
+          req.cspNonce,
+          client,
+          params,
+          {
+            username: req.auth.user.username,
+            display_name: req.auth.user.display_name,
+          },
+          csrfForSession(ctx.secrets, req.auth.session.id),
+        ),
       );
   });
 
   app.post('/oauth/authorize/decision', async (req, reply) => {
     const auth = requireAuth(req);
+    // The form carries the session CSRF token; the Origin header is not a
+    // reliable check behind tunnels that rewrite Host or scheme.
+    const providedCsrf = bodyValue(req.body, 'csrf');
+    if (!/^[A-Za-z0-9_-]{20,100}$/.test(providedCsrf)) throw forbidden('Token CSRF mancante');
+    const providedHash = sha256Hex(providedCsrf);
+    const expectedHash = sha256Hex(csrfForSession(ctx.secrets, auth.session.id));
+    if (!constantTimeEqual(providedHash, auth.session.csrf_hash) && !constantTimeEqual(providedHash, expectedHash)) {
+      throw forbidden('Token CSRF non valido');
+    }
     let params: AuthorizeParams;
     let client: ClientRow;
     try {
