@@ -6,7 +6,7 @@ import { constantTimeEqual, randomToken, sha256Hex } from '../crypto.js';
 import type { Db } from '../db.js';
 import { badRequest, forbidden } from '../errors.js';
 import { enforceRate, parseBody } from '../http/helpers.js';
-import { csrfForSession, requestPublicOrigin, requireAuth } from '../http/security.js';
+import { cspFor, csrfForSession, formActionSourcesFor, requestPublicOrigin, requireAuth } from '../http/security.js';
 import { escapeHtml, newId, nowMs, sanitizePlainText } from '../util.js';
 
 const SCOPES = ['board'];
@@ -305,6 +305,20 @@ function errorPage(nonce: string, message: string): string {
 export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { db } = ctx;
 
+  // A 303 to the client's redirect_uri is part of the consent form's redirect
+  // chain, so Chrome and Safari check it against form-action. Allow exactly
+  // that destination for this response.
+  const redirectToClient = (req: FastifyRequest, reply: FastifyReply, target: URL): FastifyReply =>
+    reply
+      .code(303)
+      .header('Location', target.toString())
+      .header('Cache-Control', 'no-store')
+      .header(
+        'Content-Security-Policy',
+        cspFor(ctx.config, req.cspNonce, req.protocol === 'https', formActionSourcesFor(target)),
+      )
+      .send();
+
   const metadata = (req: FastifyRequest): Record<string, unknown> => {
     const origin = originOf(req);
     return {
@@ -456,7 +470,7 @@ export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): vo
       target.searchParams.set('error', 'access_denied');
       target.searchParams.set('error_description', 'Accesso negato dall’utente');
       if (params.state) target.searchParams.set('state', params.state);
-      return reply.code(303).header('Location', target.toString()).header('Cache-Control', 'no-store').send();
+      return redirectToClient(req, reply, target);
     }
     const code = randomToken(32);
     const now = nowMs();
@@ -477,7 +491,7 @@ export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): vo
     db.prepare('UPDATE mcp_clients SET last_used_at = ? WHERE id = ?').run(now, client.id);
     target.searchParams.set('code', code);
     if (params.state) target.searchParams.set('state', params.state);
-    return reply.code(303).header('Location', target.toString()).header('Cache-Control', 'no-store').send();
+    return redirectToClient(req, reply, target);
   });
 
   app.post('/oauth/token', async (req, reply) => {

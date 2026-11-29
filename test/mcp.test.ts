@@ -88,6 +88,11 @@ describe('MCP board server with OAuth', () => {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
     assert.equal(decision.status, 303, decision.text);
+    // Chrome and Safari check the redirect to the client against form-action.
+    assert.ok(
+      (decision.headers.get('content-security-policy') ?? '').includes(`form-action 'self' ${context.base}`),
+      decision.headers.get('content-security-policy') ?? '',
+    );
     const location = new URL(decision.headers.get('location') ?? '');
     assert.equal(location.origin + location.pathname, redirectUri);
     assert.equal(location.searchParams.get('state'), 'state-123');
@@ -231,6 +236,10 @@ describe('MCP board server with OAuth', () => {
     });
     assert.equal(decision.status, 303, decision.text);
     assert.match(decision.headers.get('location') ?? '', /^http:\/\/127\.0\.0\.1:49812\/callback\?code=/);
+    assert.ok(
+      (decision.headers.get('content-security-policy') ?? '').includes("form-action 'self' http://127.0.0.1:49812"),
+      decision.headers.get('content-security-policy') ?? '',
+    );
 
     // The form itself carries the CSRF token, so a missing one is rejected even
     // though the Origin check no longer applies to the consent endpoint.

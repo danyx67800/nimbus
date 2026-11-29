@@ -102,7 +102,7 @@ export function enforceOrigin(req: FastifyRequest, config: Config): void {
   }
 }
 
-export function cspFor(_config: Config, nonce: string, https: boolean): string {
+export function cspFor(_config: Config, nonce: string, https: boolean, extraFormAction: string[] = []): string {
   const directives = [
     "default-src 'none'",
     `script-src 'self' 'nonce-${nonce}'`,
@@ -116,11 +116,23 @@ export function cspFor(_config: Config, nonce: string, https: boolean): string {
     "frame-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
-    "form-action 'self'",
+    `form-action ${["'self'", ...extraFormAction].join(' ')}`,
     "frame-ancestors 'none'",
   ];
   if (https) directives.push('upgrade-insecure-requests');
   return directives.join('; ');
+}
+
+/**
+ * Chrome and Safari apply form-action to the whole redirect chain after a
+ * form POST, so a consent form that 303s to the client's redirect_uri needs
+ * that destination in form-action. The redirect_uri is already validated
+ * against the registered client.
+ */
+export function formActionSourcesFor(target: URL): string[] {
+  if (target.protocol === 'https:' || target.protocol === 'http:') return [target.origin];
+  if (/^[a-z][a-z0-9+.-]*:$/.test(target.protocol)) return [target.protocol];
+  return [];
 }
 
 export function contentSecurityHeaders(): Record<string, string> {

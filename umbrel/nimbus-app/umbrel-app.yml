@@ -23,18 +23,17 @@ environment:
       49160-49200/udp.
 category: files
 name: Nimbus
-version: "1.3.8"
+version: "1.3.9"
 tagline: File, chat, chiamate e condivisione rapida sul tuo server
 description: >-
   Nimbus è uno spazio personale self-hosted: file cifrati a riposo, chat con
   cronologia, chiamate audio/video WebRTC e condivisione rapida in stile
   AirDrop. Nessun servizio cloud, nessuna telemetria, nessuna CDN.
 releaseNotes: |-
-  Autorizzazione MCP più robusta dietro tunnel: la pagina di consenso invia
-  un token CSRF nel form, quindi l’errore «Origine della richiesta non
-  consentita» non dipende più da Host o schema riscritti dal proxy. Il
-  controllo dell’origine accetta anche l’indirizzo pubblico e lo stesso host
-  con schema diverso.
+  Dopo «Autorizza» il browser torna finalmente al client MCP: Chrome e Safari
+  controllano l’intera catena di redirect del form contro la CSP form-action e
+  bloccavano il ritorno a ChatGPT. La pagina di consenso autorizza ora anche
+  l’indirizzo di ritorno registrato dal client.
 developer: danyx67800
 website: https://github.com/danyx67800/nimbus
 dependencies: []
