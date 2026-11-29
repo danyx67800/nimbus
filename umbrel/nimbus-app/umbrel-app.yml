@@ -23,18 +23,17 @@ environment:
       49160-49200/udp.
 category: files
 name: Nimbus
-version: "1.3.4"
+version: "1.3.5"
 tagline: File, chat, chiamate e condivisione rapida sul tuo server
 description: >-
   Nimbus è uno spazio personale self-hosted: file cifrati a riposo, chat con
   cronologia, chiamate audio/video WebRTC e condivisione rapida in stile
   AirDrop. Nessun servizio cloud, nessuna telemetria, nessuna CDN.
 releaseNotes: |-
-  Token personali per l’MCP: da Impostazioni → IA e MCP genera un token
-  revocabile e collegalo a Claude Code, Codex o altri strumenti da terminale,
-  senza flusso OAuth. Nella stessa sezione trovi un messaggio già compilato con
-  endpoint e token, pronto da incollare nell’agente. Restano disponibili gli
-  accessi OAuth, le quote illimitate e la barra dello spazio senza rianimazione.
+  Correzioni MCP e upload: la schermata di autorizzazione OAuth ora si apre
+  anche con callback nativi come Cursor e dietro Cloudflare Tunnel; il drag &
+  drop nella pagina File carica direttamente nella cartella corrente; i file
+  grandi vengono preparati in un Web Worker e non bloccano più l’interfaccia.
 developer: danyx67800
 website: https://github.com/danyx67800/nimbus
 dependencies: []
