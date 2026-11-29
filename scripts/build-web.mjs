@@ -21,6 +21,18 @@ await build({
   logLevel: 'info',
 });
 
+await build({
+  entryPoints: [path.join(root, 'web', 'src', 'sha256-worker.ts')],
+  bundle: true,
+  format: 'iife',
+  target: ['es2022'],
+  outfile: path.join(assetsDir, 'sha256-worker.js'),
+  minify: production,
+  sourcemap: false,
+  legalComments: 'none',
+  logLevel: 'info',
+});
+
 for (const entry of fs.readdirSync(path.join(root, 'web', 'public'))) {
   const source = path.join(root, 'web', 'public', entry);
   const destination = path.join(outDir, entry);

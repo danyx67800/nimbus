@@ -171,6 +171,40 @@ describe('MCP board server with OAuth', () => {
     assert.match(loginPage.headers.get('location') ?? '', /^\/login\?next=/);
   });
 
+  it('accepts native MCP callbacks and keeps the public OAuth origin behind a TLS tunnel', async () => {
+    const forwarded = await admin.request<Record<string, unknown>>('/.well-known/oauth-authorization-server', {
+      headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'nimbus.example.test' },
+    });
+    assert.equal(forwarded.status, 200);
+    assert.equal(forwarded.body.issuer, 'https://nimbus.example.test');
+    assert.equal(forwarded.body.authorization_endpoint, 'https://nimbus.example.test/oauth/authorize');
+
+    const registration = await admin.request<{ client_id?: string }>('/oauth/register', {
+      method: 'POST',
+      body: {
+        client_name: 'Cursor Test',
+        redirect_uris: ['cursor://anysphere.cursor-mcp/oauth/callback', 'http://127.0.0.1/callback'],
+      },
+      csrf: false,
+    });
+    assert.equal(registration.status, 201, registration.text);
+    const nativeClientId = registration.body.client_id ?? '';
+    assert.ok(nativeClientId);
+
+    const query = new URLSearchParams({
+      response_type: 'code',
+      client_id: nativeClientId,
+      redirect_uri: 'http://127.0.0.1:49812/callback',
+      code_challenge: challengeFor(verifier),
+      code_challenge_method: 'S256',
+      state: 'native-state',
+      scope: 'board',
+    });
+    const page = await admin.request(`/oauth/authorize?${query.toString()}`);
+    assert.equal(page.status, 200, page.text);
+    assert.match(page.text, /Autorizzare/);
+  });
+
   it('initializes the session, lists the board tools and exposes the board', async () => {
     const initialized = await rpc(context.base, accessToken, 'initialize', {
       protocolVersion: '2025-06-18',

@@ -6,7 +6,7 @@ import { constantTimeEqual, randomToken, sha256Hex } from '../crypto.js';
 import type { Db } from '../db.js';
 import { badRequest, forbidden } from '../errors.js';
 import { enforceRate, parseBody } from '../http/helpers.js';
-import { requestOrigin, requireAuth } from '../http/security.js';
+import { requestPublicOrigin, requireAuth } from '../http/security.js';
 import { escapeHtml, newId, nowMs, sanitizePlainText } from '../util.js';
 
 const SCOPES = ['board'];
@@ -42,7 +42,7 @@ const registrationSchema = z.object({
 });
 
 function originOf(req: FastifyRequest): string {
-  return requestOrigin(req) ?? `http://${req.headers.host ?? 'localhost'}`;
+  return requestPublicOrigin(req) ?? `http://${req.headers.host ?? 'localhost'}`;
 }
 
 function sendJson(reply: FastifyReply, status: number, value: unknown): FastifyReply {
@@ -62,12 +62,35 @@ function isLoopbackHost(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
 }
 
+const BLOCKED_REDIRECT_SCHEMES = new Set(['http', 'https', 'javascript', 'data', 'file', 'blob', 'about', 'vbscript']);
+
 export function isAllowedRedirectUri(value: string): boolean {
   try {
     const url = new URL(value);
     if (url.username || url.password || url.hash) return false;
     if (url.protocol === 'https:') return true;
-    return url.protocol === 'http:' && isLoopbackHost(url.hostname);
+    if (url.protocol === 'http:') return isLoopbackHost(url.hostname);
+    const scheme = url.protocol.slice(0, -1).toLowerCase();
+    if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || BLOCKED_REDIRECT_SCHEMES.has(scheme)) return false;
+    // Native MCP clients (Cursor, VS Code, …) also register a private-use
+    // callback scheme. PKCE still protects the authorization code there.
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loopbackRedirectMatches(registered: URL, requested: URL): boolean {
+  if (registered.protocol !== 'http:' || requested.protocol !== 'http:') return false;
+  if (!isLoopbackHost(registered.hostname) || !isLoopbackHost(requested.hostname)) return false;
+  // RFC 8252 §7.3: loopback redirects may use any port chosen at runtime.
+  return registered.pathname === requested.pathname && registered.search === requested.search;
+}
+
+function redirectMatches(registeredValue: string, requestedValue: string): boolean {
+  if (registeredValue === requestedValue) return true;
+  try {
+    return loopbackRedirectMatches(new URL(registeredValue), new URL(requestedValue));
   } catch {
     return false;
   }
@@ -206,7 +229,7 @@ function readAuthorizeParams(source: unknown): AuthorizeParams {
 function validateClientRequest(db: Db, params: AuthorizeParams): { client: ClientRow; params: AuthorizeParams } {
   const client = clientById(db, params.clientId);
   if (!client) throw badRequest('Client OAuth sconosciuto');
-  if (!clientRedirects(client).includes(params.redirectUri))
+  if (!clientRedirects(client).some((registered) => redirectMatches(registered, params.redirectUri)))
     throw badRequest('redirect_uri non registrata per il client');
   return { client, params };
 }

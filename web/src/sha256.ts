@@ -112,7 +112,7 @@ export class Sha256 {
   }
 }
 
-export async function hashFile(file: File, onProgress?: (fraction: number) => void): Promise<string> {
+async function hashFileInline(file: File, onProgress?: (fraction: number) => void): Promise<string> {
   const hasher = new Sha256();
   const stream = file.stream();
   const reader = stream.getReader();
@@ -125,4 +125,59 @@ export async function hashFile(file: File, onProgress?: (fraction: number) => vo
     onProgress?.(file.size === 0 ? 1 : read / file.size);
   }
   return hasher.hex();
+}
+
+type WorkerMessage =
+  | { type: 'progress'; fraction: number }
+  | { type: 'done'; hash: string }
+  | { type: 'error'; message: string };
+
+/**
+ * Hash a file in a dedicated worker so the interface stays responsive even
+ * for very large uploads. Falls back to the inline implementation when the
+ * browser cannot start the worker.
+ */
+export function hashFile(file: File, onProgress?: (fraction: number) => void): Promise<string> {
+  if (typeof Worker === 'undefined') return hashFileInline(file, onProgress);
+
+  return new Promise<string>((resolve, reject) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./sha256-worker.js', import.meta.url));
+    } catch {
+      void hashFileInline(file, onProgress).then(resolve, reject);
+      return;
+    }
+
+    let settled = false;
+    const finish = (): void => {
+      settled = true;
+      worker.terminate();
+    };
+    const fallback = (): void => {
+      if (settled) return;
+      finish();
+      void hashFileInline(file, onProgress).then(resolve, reject);
+    };
+
+    worker.onmessage = (event: MessageEvent<WorkerMessage>) => {
+      const message = event.data;
+      if (message.type === 'progress') {
+        onProgress?.(message.fraction);
+        return;
+      }
+      if (message.type === 'done') {
+        if (settled) return;
+        finish();
+        resolve(message.hash);
+        return;
+      }
+      if (settled) return;
+      finish();
+      reject(new Error(message.message));
+    };
+    worker.onerror = fallback;
+    worker.onmessageerror = fallback;
+    worker.postMessage({ file });
+  });
 }

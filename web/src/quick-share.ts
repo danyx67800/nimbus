@@ -1086,25 +1086,31 @@ function handleIncomingOffer(offer: IncomingOffer): void {
   showNextOffer();
 }
 
+// The Files page owns file drops and uploads them into the open folder.
+// Quick Share still starts from its explicit card/action there.
+function filesPageOwnsDrop(): boolean {
+  return location.pathname === '/files';
+}
+
 function attachGlobalListeners(): void {
   window.addEventListener('dragenter', (event) => {
-    if (!hasFiles(event)) return;
+    if (!hasFiles(event) || filesPageOwnsDrop()) return;
     event.preventDefault();
     dragDepth += 1;
     if (!overlay) showOverlay(pendingFiles);
   });
   window.addEventListener('dragover', (event) => {
-    if (!hasFiles(event)) return;
+    if (!hasFiles(event) || filesPageOwnsDrop()) return;
     event.preventDefault();
     if (!overlay) showOverlay(pendingFiles);
   });
   window.addEventListener('dragleave', (event) => {
-    if (!hasFiles(event)) return;
+    if (!hasFiles(event) || filesPageOwnsDrop()) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0 && !event.relatedTarget) closeOverlay();
   });
   window.addEventListener('drop', (event) => {
-    if (!hasFiles(event)) return;
+    if (!hasFiles(event) || filesPageOwnsDrop()) return;
     event.preventDefault();
     dropHandled = false;
     const files = Array.from(event.dataTransfer?.files ?? []);

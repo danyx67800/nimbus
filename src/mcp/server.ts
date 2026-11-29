@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppContext } from '../context.js';
 import { randomToken, sha256Hex } from '../crypto.js';
 import { forbidden, unauthorized } from '../errors.js';
-import { requestOrigin, requireAuth } from '../http/security.js';
+import { requestPublicOrigin, requireAuth } from '../http/security.js';
 import { newId, nowMs, sanitizePlainText } from '../util.js';
 import { type McpTokenAuth, resolveMcpToken, resolvePersonalToken } from './oauth.js';
 import { boardTools, executeBoardTool } from './tools.js';
@@ -20,7 +20,7 @@ type RpcRequest = {
 };
 
 function originOf(req: FastifyRequest): string {
-  return requestOrigin(req) ?? `http://${req.headers.host ?? 'localhost'}`;
+  return requestPublicOrigin(req) ?? `http://${req.headers.host ?? 'localhost'}`;
 }
 
 function rpcResult(reply: FastifyReply, id: RpcId, result: unknown): FastifyReply {

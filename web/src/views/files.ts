@@ -187,13 +187,7 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
     onchange: () => {
       const files = Array.from(uploadInput.files ?? []);
       uploadInput.value = '';
-      if (files.length === 0) return;
-      void enqueueUploads(files, parentId).then((uploaded) => {
-        if (uploaded.some(Boolean)) {
-          toast(files.length === 1 ? t('files.uploadComplete') : `${files.length} file caricati`, 'success');
-          void load();
-        }
-      });
+      uploadFiles(files);
     },
   });
   const uploadButton = h(
@@ -305,6 +299,56 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
   const homeMain = h('div', { class: 'home-main' }, sectionHead, selectionBar, listRoot);
   const columns = h('div', { class: 'home-cols' }, homeMain, homeSide);
   const node = h('div', { class: 'files-shell' }, hello, quickActions, pageHead, toolbar, columns, fab);
+
+  let fileDragDepth = 0;
+  const ownsFileDrop = (event: DragEvent): boolean =>
+    mode === 'files' && Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  const clearFileDrop = (): void => {
+    fileDragDepth = 0;
+    listRoot.classList.remove('is-over');
+  };
+  const onFileDragEnter = (event: DragEvent): void => {
+    if (!ownsFileDrop(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    fileDragDepth += 1;
+    listRoot.classList.add('is-over');
+  };
+  const onFileDragOver = (event: DragEvent): void => {
+    if (!ownsFileDrop(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    listRoot.classList.add('is-over');
+  };
+  const onFileDragLeave = (event: DragEvent): void => {
+    if (!ownsFileDrop(event)) return;
+    fileDragDepth = Math.max(0, fileDragDepth - 1);
+    if (fileDragDepth === 0) listRoot.classList.remove('is-over');
+  };
+  const onFileDrop = (event: DragEvent): void => {
+    if (!ownsFileDrop(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    clearFileDrop();
+    uploadFiles(files);
+  };
+  window.addEventListener('dragenter', onFileDragEnter);
+  window.addEventListener('dragover', onFileDragOver);
+  window.addEventListener('dragleave', onFileDragLeave);
+  window.addEventListener('drop', onFileDrop);
+
+  function uploadFiles(files: File[]): void {
+    if (files.length === 0) return;
+    const destination = parentId;
+    void enqueueUploads(files, destination).then((uploaded) => {
+      if (uploaded.some(Boolean)) {
+        toast(files.length === 1 ? t('files.uploadComplete') : `${files.length} file caricati`, 'success');
+        void load();
+      }
+    });
+  }
 
   function setLayout(next: 'grid' | 'list'): void {
     layout = next;
@@ -1327,6 +1371,11 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
     destroy: () => {
       destroyed = true;
       unsubscribeUser();
+      window.removeEventListener('dragenter', onFileDragEnter);
+      window.removeEventListener('dragover', onFileDragOver);
+      window.removeEventListener('dragleave', onFileDragLeave);
+      window.removeEventListener('drop', onFileDrop);
+      clearFileDrop();
     },
   };
 }

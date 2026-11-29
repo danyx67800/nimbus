@@ -30,6 +30,31 @@ export function requestOrigin(req: FastifyRequest): string | null {
   return `${protocol}://${host}`;
 }
 
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return undefined;
+  const first = raw.split(',')[0]?.trim();
+  return first || undefined;
+}
+
+const HOST_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
+
+/**
+ * Origin advertised to OAuth/MCP clients. TLS can terminate at a tunnel or
+ * reverse proxy while TRUST_PROXY is off (the safe default for client IPs),
+ * so honour the forwarded scheme and host for public metadata. Otherwise an
+ * MCP client sees an http issuer/resource while calling an https endpoint and
+ * aborts before opening the consent page.
+ */
+export function requestPublicOrigin(req: FastifyRequest): string | null {
+  const forwardedProto = firstHeader(req.headers['x-forwarded-proto'])?.toLowerCase();
+  const forwardedHost = firstHeader(req.headers['x-forwarded-host']);
+  const host = forwardedHost && HOST_RE.test(forwardedHost) ? forwardedHost : req.headers.host;
+  if (!host || !HOST_RE.test(host)) return requestOrigin(req);
+  const protocol = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : req.protocol;
+  return `${protocol}://${host}`;
+}
+
 export function isAllowedOrigin(req: FastifyRequest, origin: string, config: Config): boolean {
   const expected = requestOrigin(req);
   if (!expected) return false;
