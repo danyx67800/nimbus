@@ -56,12 +56,17 @@ export function requestPublicOrigin(req: FastifyRequest): string | null {
 }
 
 export function isAllowedOrigin(req: FastifyRequest, origin: string, config: Config): boolean {
-  const expected = requestOrigin(req);
-  if (!expected) return false;
+  // Also accept the public origin: behind a tunnel the browser sends
+  // https://host while the request reaches the app as http://host, which made
+  // the OAuth consent form fail with "Origine della richiesta non consentita".
+  const expected = new Set(
+    [requestOrigin(req), requestPublicOrigin(req)].filter((value): value is string => Boolean(value)),
+  );
+  if (expected.size === 0) return false;
   try {
     const parsed = new URL(origin);
     if (parsed.username || parsed.password) return false;
-    if (parsed.origin === expected) return true;
+    if (expected.has(parsed.origin)) return true;
     return config.extraOrigins.includes(parsed.origin);
   } catch {
     return false;

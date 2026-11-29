@@ -22,7 +22,7 @@ import type { AppContext } from '../context.js';
 import { randomToken, sha256Hex, unwrapKey, wrapKey } from '../crypto.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, unauthorized } from '../errors.js';
 import { clientIp, enforceRate, parseBody, requestUserAgent } from '../http/helpers.js';
-import { csrfForSession, requireAuth } from '../http/security.js';
+import { csrfForSession, requestPublicOrigin, requireAuth } from '../http/security.js';
 import { assertUuid, nowMs, sanitizeFileName, sanitizePlainText } from '../util.js';
 
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,31}$/;
@@ -128,7 +128,10 @@ function relyingParty(req: FastifyRequest, ctx: AppContext): { origin: string; r
   }
   const host = req.headers.host;
   if (!host || parsed.host.toLowerCase() !== host.toLowerCase()) throw forbidden('Origine WebAuthn non corrispondente');
-  if (!ctx.config.extraOrigins.includes(parsed.origin) && parsed.origin !== `${req.protocol}://${host}`) {
+  // Same tunnel case as isAllowedOrigin: the public scheme is https while the
+  // request reaches the app over http.
+  const publicOrigin = requestPublicOrigin(req) ?? `${req.protocol}://${host}`;
+  if (!ctx.config.extraOrigins.includes(parsed.origin) && parsed.origin !== publicOrigin) {
     throw forbidden('Origine WebAuthn non consentita');
   }
   // RP_ID is optional and only useful for a stable custom domain. If it does

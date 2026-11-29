@@ -203,6 +203,32 @@ describe('MCP board server with OAuth', () => {
     const page = await admin.request(`/oauth/authorize?${query.toString()}`);
     assert.equal(page.status, 200, page.text);
     assert.match(page.text, /Autorizzare/);
+
+    // The consent form posts from the public HTTPS origin while the request
+    // reaches the app over HTTP behind the tunnel.
+    const decision = await admin.request('/oauth/authorize/decision', {
+      method: 'POST',
+      raw: Buffer.from(
+        new URLSearchParams({
+          response_type: 'code',
+          client_id: nativeClientId,
+          redirect_uri: 'http://127.0.0.1:49812/callback',
+          code_challenge: challengeFor(verifier),
+          code_challenge_method: 'S256',
+          state: 'native-state',
+          scope: 'board',
+          decision: 'allow',
+        }).toString(),
+      ),
+      origin: 'https://nimbus.example.test',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'nimbus.example.test',
+      },
+    });
+    assert.equal(decision.status, 303, decision.text);
+    assert.match(decision.headers.get('location') ?? '', /^http:\/\/127\.0\.0\.1:49812\/callback\?code=/);
   });
 
   it('initializes the session, lists the board tools and exposes the board', async () => {
