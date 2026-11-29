@@ -160,7 +160,12 @@ export function setSessionCookie(
     path: '/',
     httpOnly: true,
     secure,
-    sameSite: 'strict',
+    // Lax, not Strict: OAuth/MCP clients redirect the browser to
+    // /oauth/authorize from another origin. Strict withholds the cookie on
+    // that top-level navigation, so the consent page cannot see the session
+    // and the user never gets the “Autorizza” screen. Mutating requests still
+    // need the CSRF token, and Lax does not send cookies on cross-site POSTs.
+    sameSite: 'lax',
     maxAge: Math.max(1, Math.floor((expiresAt - nowMs()) / 1000)),
     expires: new Date(expiresAt),
   });
@@ -171,7 +176,7 @@ export function clearSessionCookie(
   config: Config,
   secure: boolean,
 ): void {
-  reply.clearCookie(config.cookieName, { path: '/', httpOnly: true, sameSite: 'strict', secure });
+  reply.clearCookie(config.cookieName, { path: '/', httpOnly: true, sameSite: 'lax', secure });
 }
 
 export function publicUser(user: UserRow): Record<string, unknown> {

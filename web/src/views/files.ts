@@ -2,7 +2,7 @@ import { ApiError, api, downloadUrl, uploadFileVersion } from '../api.js';
 import { on } from '../bus.js';
 import { openFileViewer } from '../file-viewer.js';
 import { t } from '../i18n.js';
-import { openQuickSharePicker } from '../quick-share.js';
+import { openQuickSharePicker, setViewOwnsFileDrop } from '../quick-share.js';
 import { hashFile } from '../sha256.js';
 import { state } from '../store.js';
 import {
@@ -302,7 +302,7 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
 
   let fileDragDepth = 0;
   const ownsFileDrop = (event: DragEvent): boolean =>
-    mode === 'files' && Array.from(event.dataTransfer?.types ?? []).includes('Files');
+    (mode === 'files' || mode === 'favorites') && Array.from(event.dataTransfer?.types ?? []).includes('Files');
   const clearFileDrop = (): void => {
     fileDragDepth = 0;
     listRoot.classList.remove('is-over');
@@ -338,6 +338,9 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
   window.addEventListener('dragover', onFileDragOver);
   window.addEventListener('dragleave', onFileDragLeave);
   window.addEventListener('drop', onFileDrop);
+  // Tell Quick Share that file drops belong to this view for as long as it is
+  // mounted: the Files view is also the home page, whose path is not /files.
+  setViewOwnsFileDrop(mode === 'files' || mode === 'favorites');
 
   function uploadFiles(files: File[]): void {
     if (files.length === 0) return;
@@ -464,6 +467,7 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
 
   function goTo(id: string | null): void {
     mode = 'files';
+    setViewOwnsFileDrop(true);
     parentId = id;
     search = '';
     searchInput.value = '';
@@ -1370,6 +1374,7 @@ export function renderFiles(options: { mode: Mode; folderId?: string; search?: s
     node,
     destroy: () => {
       destroyed = true;
+      setViewOwnsFileDrop(false);
       unsubscribeUser();
       window.removeEventListener('dragenter', onFileDragEnter);
       window.removeEventListener('dragover', onFileDragOver);

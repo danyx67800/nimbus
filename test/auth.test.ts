@@ -34,6 +34,15 @@ describe('authentication and sessions', () => {
     assert.equal(response.status, 409);
   });
 
+  it('uses a Lax session cookie so cross-site OAuth redirects keep the session', async () => {
+    const client = new Client(context.base);
+    const response = await client.login('admin', 'CorrectHorseBattery42!');
+    assert.equal(response.status, 200);
+    const sessionCookies = response.headers.getSetCookie().filter((value) => value.includes('_session='));
+    assert.equal(sessionCookies.length, 1);
+    assert.match(sessionCookies[0] ?? '', /;\s*SameSite=Lax/i);
+  });
+
   it('returns the same generic error for unknown and existing users', async () => {
     const anonymous = new Client(context.base);
     const unknown = await anonymous.login('nosuchuser', 'WrongPassword123!');

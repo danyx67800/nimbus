@@ -196,6 +196,16 @@ async function route(): Promise<void> {
     return;
   }
 
+  // Already signed in and sent to /login?next=… (for example by an OAuth/MCP
+  // consent flow): leave the SPA and let the server render the target page.
+  if (path === '/login') {
+    const next = new URLSearchParams(location.search).get('next');
+    if (next?.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\')) {
+      location.replace(next);
+      return;
+    }
+  }
+
   const view: View = renderShell(path);
   const node = view.node;
   const cleanup = view.destroy;

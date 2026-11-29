@@ -1086,10 +1086,17 @@ function handleIncomingOffer(offer: IncomingOffer): void {
   showNextOffer();
 }
 
-// The Files page owns file drops and uploads them into the open folder.
+// The Files view claims file drops while it is mounted and uploads them into
+// the open folder, whichever route renders it (home, /files, /favorites).
 // Quick Share still starts from its explicit card/action there.
+let viewOwnsFileDrop = false;
+
+export function setViewOwnsFileDrop(owns: boolean): void {
+  viewOwnsFileDrop = owns;
+}
+
 function filesPageOwnsDrop(): boolean {
-  return location.pathname === '/files';
+  return viewOwnsFileDrop;
 }
 
 function attachGlobalListeners(): void {

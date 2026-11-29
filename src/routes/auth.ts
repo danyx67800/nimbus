@@ -451,7 +451,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
       ip: clientIp(req),
       userAgent: requestUserAgent(req),
     });
-    reply.clearCookie(config.cookieName, { path: '/', httpOnly: true, sameSite: 'strict' });
+    reply.clearCookie(config.cookieName, { path: '/', httpOnly: true, sameSite: 'lax' });
     return reply.send({ ok: true });
   });
 
@@ -466,7 +466,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
       ip: clientIp(req),
       userAgent: requestUserAgent(req),
     });
-    reply.clearCookie(config.cookieName, { path: '/', httpOnly: true, sameSite: 'strict' });
+    reply.clearCookie(config.cookieName, { path: '/', httpOnly: true, sameSite: 'lax' });
     return reply.send({ ok: true });
   });
 
