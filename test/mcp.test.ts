@@ -209,6 +209,12 @@ describe('MCP board server with OAuth', () => {
     const page = await admin.request(`/oauth/authorize?${query.toString()}`);
     assert.equal(page.status, 200, page.text);
     assert.match(page.text, /Autorizzare/);
+    // Browsers enforce form-action of the consent document over the POST and the
+    // redirects it triggers, so the page itself must allow the client callback.
+    assert.ok(
+      (page.headers.get('content-security-policy') ?? '').includes("form-action 'self' http://127.0.0.1:49812"),
+      page.headers.get('content-security-policy') ?? '',
+    );
 
     // The consent form posts from the public HTTPS origin while the request
     // reaches the app over HTTP behind the tunnel.

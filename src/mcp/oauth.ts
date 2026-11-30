@@ -305,9 +305,8 @@ function errorPage(nonce: string, message: string): string {
 export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { db } = ctx;
 
-  // A 303 to the client's redirect_uri is part of the consent form's redirect
-  // chain, so Chrome and Safari check it against form-action. Allow exactly
-  // that destination for this response.
+  // Kept on the 303 as well, for browsers that evaluate the response that
+  // carries the redirect rather than the document that submitted the form.
   const redirectToClient = (req: FastifyRequest, reply: FastifyReply, target: URL): FastifyReply =>
     reply
       .code(303)
@@ -423,7 +422,16 @@ export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): vo
         .send(errorPage(req.cspNonce, 'Account disabilitato'));
     }
     db.prepare('DELETE FROM mcp_auth_codes WHERE expires_at < ?').run(nowMs() - 24 * 60 * 60_000);
+    // Chromium and WebKit check the consent form's POST and every redirect that
+    // follows it against the CSP of THIS document, not the 303 response's. With
+    // form-action 'self' they cancel the submission itself ("Refused to send
+    // form data to …/oauth/authorize/decision"), so the consent page has to name
+    // the client's redirect_uri up front. It is already validated above.
     return reply
+      .header(
+        'Content-Security-Policy',
+        cspFor(ctx.config, req.cspNonce, req.protocol === 'https', formActionSourcesFor(new URL(params.redirectUri))),
+      )
       .header('Cache-Control', 'no-store')
       .type('text/html; charset=utf-8')
       .send(
