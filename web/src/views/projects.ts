@@ -650,9 +650,12 @@ export function renderProjects(options: { projectId?: string } = {}): View {
     });
     if (!confirmed) return;
     try {
-      await api(`/api/projects/${encodeURIComponent(detail.project.id)}/to-personal`, { method: 'POST' });
+      const response = await api<{ shared?: boolean }>(
+        `/api/projects/${encodeURIComponent(detail.project.id)}/to-personal`,
+        { method: 'POST' },
+      );
       toast(t('projects.movedToBoard'), 'success');
-      navigate('/board');
+      navigate(response.shared ? `/board?project=${encodeURIComponent(detail.project.id)}` : '/board');
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
@@ -1622,14 +1625,12 @@ export function renderProjects(options: { projectId?: string } = {}): View {
               t('board.projectChat'),
             )
           : null,
-        detail.project.role === 'owner' && detail.stats.members <= 1
-          ? h(
-              'button',
-              { type: 'button', class: 'btn small', onclick: () => void moveToBoard() },
-              icon('kanban', 15),
-              t('projects.moveToBoard'),
-            )
-          : null,
+        h(
+          'button',
+          { type: 'button', class: 'btn small', onclick: () => void moveToBoard() },
+          icon('kanban', 15),
+          t('projects.moveToBoard'),
+        ),
         h(
           'button',
           { type: 'button', class: 'btn small', onclick: openMembers },

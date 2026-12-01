@@ -138,10 +138,22 @@ interface BoardSummary {
   updatedAt: number;
 }
 
+interface SharedBacheca {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  memberCount: number;
+  boardCount: number;
+  updatedAt: number;
+}
+
 interface BoardResponse {
   personal: boolean;
+  sharedWorkspace?: boolean;
   project: BoardProject | null;
   projects: BoardProject[];
+  shared?: SharedBacheca[];
   board: BoardSummary;
   boards: BoardSummary[];
   members: BoardMember[];
@@ -233,6 +245,8 @@ export function renderBoard(
   let boards: BoardSummary[] = [];
   let members: BoardMember[] = [];
   let labels: BoardLabel[] = [];
+  let shared: SharedBacheca[] = [];
+  let sharedWorkspace = false;
   let currentProjectId = options.projectId ?? null;
   let currentBoardId = options.boardId ?? null;
   let pendingCardId = options.cardId ?? null;
@@ -371,7 +385,8 @@ export function renderBoard(
       class: 'btn small board-back',
       hidden: true,
       onclick: () => {
-        if (project) navigate(`/projects/${encodeURIComponent(project.id)}?tab=boards`);
+        if (sharedWorkspace) navigate('/board');
+        else if (project) navigate(`/projects/${encodeURIComponent(project.id)}?tab=boards`);
       },
     },
     icon('arrowLeft', 14),
@@ -379,6 +394,7 @@ export function renderBoard(
   );
 
   const boardEl = h('div', { class: 'board', 'aria-busy': 'true' });
+  const sharedEl = h('div', { class: 'board-shared', hidden: true });
   const page = h('div', { class: 'stack board-page' });
 
   function openProjectPicker(anchor: HTMLElement): void {
@@ -478,6 +494,26 @@ export function renderBoard(
   }
 
   async function movePersonalToProjects(): Promise<void> {
+    if (projectMode) {
+      if (!sharedWorkspace || !project) return;
+      const confirmed = await confirmDialog({
+        title: t('board.moveToProjects'),
+        message: t('board.moveSharedToProjectsText'),
+        confirmLabel: t('board.moveToProjects'),
+      });
+      if (!confirmed) return;
+      try {
+        const response = await api<{ project: { id: string } }>(
+          `/api/projects/${encodeURIComponent(project.id)}/to-project`,
+          { method: 'POST' },
+        );
+        toast(t('board.movedToProjects'), 'success');
+        navigate(`/projects/${encodeURIComponent(response.project.id)}`);
+      } catch (error) {
+        toast(errorMessage(error), 'error');
+      }
+      return;
+    }
     if (!board) return;
     const confirmed = await confirmDialog({
       title: t('board.moveToProjects'),
@@ -534,7 +570,9 @@ export function renderBoard(
   function renderHeader(): void {
     projectNameEl.textContent = projectMode ? (project?.name ?? t('board.title')) : t('board.title');
     projectDescriptionEl.textContent = projectMode
-      ? project?.description || t('board.subtitle')
+      ? sharedWorkspace
+        ? t('board.sharedSubtitle', { n: members.length })
+        : project?.description || t('board.subtitle')
       : t('board.personalSubtitle');
     projectPickerName.textContent = project?.name ?? t('board.title');
     boardPickerName.textContent = board?.name ?? t('board.defaultBoard');
@@ -558,7 +596,7 @@ export function renderBoard(
     const label = membersButton.querySelector('.board-members-label');
     if (label) label.textContent = memberLabel;
     membersButton.setAttribute('aria-label', memberLabel);
-    movePersonalButton.hidden = projectMode || !board;
+    movePersonalButton.hidden = projectMode ? !sharedWorkspace : !board;
     projectMenuButton.hidden = !projectMode || !project;
     projectPicker.hidden = true;
     projectPicker.disabled = true;
@@ -574,6 +612,8 @@ export function renderBoard(
       if (disposed) return;
       project = response.project;
       projects = response.projects;
+      shared = response.shared ?? [];
+      sharedWorkspace = Boolean(response.sharedWorkspace);
       board = response.board;
       boards = response.boards;
       members = response.members;
@@ -2361,8 +2401,55 @@ export function renderBoard(
     );
   }
 
+  function renderShared(): void {
+    sharedEl.replaceChildren();
+    if (projectMode || shared.length === 0) {
+      sharedEl.hidden = true;
+      return;
+    }
+    sharedEl.hidden = false;
+    sharedEl.append(
+      h(
+        'section',
+        { class: 'project-panel board-shared-panel' },
+        h(
+          'div',
+          { class: 'project-panel-head' },
+          h(
+            'div',
+            {},
+            h('h2', { text: t('board.sharedBoards') }),
+            h('p', { class: 'soft', text: t('board.sharedBoardsHint') }),
+          ),
+        ),
+        h(
+          'div',
+          { class: 'project-mini-list' },
+          ...shared.map((entry) =>
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'project-mini-row',
+                onclick: () => navigate(`/board?project=${encodeURIComponent(entry.id)}`),
+              },
+              icon('users', 16),
+              h('span', { class: 'grow', text: entry.name }),
+              h('span', {
+                class: 'soft',
+                text: entry.memberCount === 1 ? t('board.oneMember') : t('board.memberCount', { n: entry.memberCount }),
+              }),
+              icon('chevron', 14),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   function render(): void {
     clearDropIndicators();
+    renderShared();
     boardEl.replaceChildren();
     boardEl.classList.toggle('is-empty', !loading && !failed && columns.length === 0);
     if (loading) {
@@ -2448,7 +2535,7 @@ export function renderBoard(
       ),
     ),
   );
-  page.append(head, boardEl);
+  page.append(head, sharedEl, boardEl);
   renderHeader();
   render();
   void load();

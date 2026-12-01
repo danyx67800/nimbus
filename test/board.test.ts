@@ -948,7 +948,7 @@ describe('moving workspaces between Bacheca and projects', () => {
     assert.ok(reopened.body.columns.some((column) => column.cards.some((entry) => entry.title === 'Scheda archivio')));
   });
 
-  it('refuses to move a shared project into the Bacheca', async () => {
+  it('moves a shared project into a shared Bacheca and keeps every member', async () => {
     const created = await user.request<{ project: { id: string } }>('/api/projects', {
       method: 'POST',
       body: { name: 'Condiviso' },
@@ -962,13 +962,46 @@ describe('moving workspaces between Bacheca and projects', () => {
       csrf: true,
     });
     assert.equal(added.status, 200);
-    assert.equal(
-      (await user.request(`/api/projects/${projectId}/to-personal`, { method: 'POST', csrf: true })).status,
-      409,
+
+    // A regular member can migrate the shared project, not only the owner.
+    const moved = await admin.request<{ shared: boolean }>(`/api/projects/${projectId}/to-personal`, {
+      method: 'POST',
+      csrf: true,
+    });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.body.shared, true);
+
+    const userProjects = await user.request<{ projects: Array<{ id: string }> }>('/api/projects');
+    assert.ok(!userProjects.body.projects.some((project) => project.id === projectId));
+    const adminProjects = await admin.request<{ projects: Array<{ id: string }> }>('/api/projects');
+    assert.ok(!adminProjects.body.projects.some((project) => project.id === projectId));
+
+    const adminBoard = await admin.request<{ shared: Array<{ id: string; memberCount: number }> }>('/api/board');
+    assert.equal(adminBoard.status, 200);
+    const shared = adminBoard.body.shared.find((entry) => entry.id === projectId);
+    assert.ok(shared);
+    assert.equal(shared.memberCount, 2);
+
+    const ownerBoard = await user.request<{ shared: Array<{ id: string }> }>('/api/board');
+    assert.ok(ownerBoard.body.shared.some((entry) => entry.id === projectId));
+
+    const opened = await admin.request<{ sharedWorkspace: boolean; members: Array<{ id: string }> }>(
+      `/api/board?project=${projectId}`,
     );
-    assert.equal(
-      (await admin.request(`/api/projects/${projectId}/to-personal`, { method: 'POST', csrf: true })).status,
-      403,
-    );
+    assert.equal(opened.status, 200);
+    assert.equal(opened.body.sharedWorkspace, true);
+    assert.equal(opened.body.members.length, 2);
+    const outsider = await createUser(admin, 'outsider', 'OutsideUser42!');
+    assert.equal((await outsider.request(`/api/board?project=${projectId}`)).status, 404);
+
+    // Any member can bring it back to Projects for the whole team.
+    const back = await admin.request(`/api/projects/${projectId}/to-project`, { method: 'POST', csrf: true });
+    assert.equal(back.status, 200);
+    const adminProjectsAgain = await admin.request<{ projects: Array<{ id: string }> }>('/api/projects');
+    assert.ok(adminProjectsAgain.body.projects.some((project) => project.id === projectId));
+    const userProjectsAgain = await user.request<{ projects: Array<{ id: string }> }>('/api/projects');
+    assert.ok(userProjectsAgain.body.projects.some((project) => project.id === projectId));
+    const adminBoardAgain = await admin.request<{ shared: Array<{ id: string }> }>('/api/board');
+    assert.ok(!adminBoardAgain.body.shared.some((entry) => entry.id === projectId));
   });
 });
