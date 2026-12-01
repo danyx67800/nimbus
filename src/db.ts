@@ -278,6 +278,7 @@ CREATE TABLE IF NOT EXISTS projects (
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  is_personal INTEGER NOT NULL DEFAULT 0,
   chat_room_id TEXT REFERENCES chat_rooms(id) ON DELETE SET NULL,
   used_bytes INTEGER NOT NULL DEFAULT 0,
   quota_bytes INTEGER NOT NULL DEFAULT 0,
@@ -594,6 +595,14 @@ export function openDatabase(config: Config): Db {
       SELECT owner_id FROM projects WHERE projects.id = board_columns.project_id
     ), owner_id) WHERE created_by IS NULL`);
     setMeta(db, 'schema_version', '8');
+    version = 8;
+  }
+  if (version < 9) {
+    if (!hasColumn(db, 'projects', 'is_personal')) {
+      db.exec('ALTER TABLE projects ADD COLUMN is_personal INTEGER NOT NULL DEFAULT 0');
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS projects_personal_owner ON projects(owner_id) WHERE is_personal = 1');
+    setMeta(db, 'schema_version', '9');
   }
   return db;
 }

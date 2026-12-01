@@ -79,7 +79,7 @@ function requireProject(db: AppContext['db'], projectId: string, userId: string)
     .prepare(
       `SELECT p.*, pm.role FROM projects p
        JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-       WHERE p.id = ?`,
+       WHERE p.id = ? AND p.is_personal = 0`,
     )
     .get(userId, projectId) as ProjectAccessRow | undefined;
   if (!row) throw notFound('Progetto non trovato');

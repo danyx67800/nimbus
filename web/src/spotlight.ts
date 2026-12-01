@@ -53,6 +53,7 @@ interface SearchBoardItem {
   cardTitle?: string;
   projectId: string;
   projectName: string;
+  boardId: string;
   updatedAt: number;
 }
 
@@ -181,7 +182,10 @@ function boardEntry(item: SearchBoardItem): SpotlightEntry {
     label: item.title,
     hint: item.snippet ? `${meta} · ${item.snippet}` : `${meta} · ${item.columnTitle}`,
     iconName: 'kanban',
-    run: () => navigate(`/board?project=${encodeURIComponent(item.projectId)}&card=${encodeURIComponent(item.cardId)}`),
+    run: () =>
+      navigate(
+        `/projects/${encodeURIComponent(item.projectId)}/boards/${encodeURIComponent(item.boardId)}?card=${encodeURIComponent(item.cardId)}`,
+      ),
   };
 }
 

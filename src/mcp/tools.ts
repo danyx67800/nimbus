@@ -222,7 +222,7 @@ function projectAccess(db: AppContext['db'], projectId: string, userId: string):
        FROM projects p
        JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
        JOIN users u ON u.id = p.owner_id
-       WHERE p.id = ?`,
+       WHERE p.id = ? AND p.is_personal = 0`,
     )
     .get(userId, projectId) as ProjectRow | undefined;
   if (!row) throw notFound('Progetto non trovato o non accessibile');
@@ -236,6 +236,7 @@ function projectsForUser(db: AppContext['db'], userId: string): ProjectRow[] {
        FROM projects p
        JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
        JOIN users u ON u.id = p.owner_id
+       WHERE p.is_personal = 0
        ORDER BY p.updated_at DESC, p.created_at DESC`,
     )
     .all(userId) as unknown as ProjectRow[];
@@ -252,7 +253,7 @@ function projectByRef(db: AppContext['db'], userId: string, args: Record<string,
          FROM projects p
          JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
          JOIN users u ON u.id = p.owner_id
-         WHERE lower(p.name) = lower(?) ORDER BY p.updated_at DESC LIMIT 1`,
+         WHERE lower(p.name) = lower(?) AND p.is_personal = 0 ORDER BY p.updated_at DESC LIMIT 1`,
       )
       .get(userId, name) as ProjectRow | undefined;
     if (!row) throw notFound(`Nessun progetto chiamato "${name}"`);
@@ -790,6 +791,7 @@ export const boardTools: McpTool[] = [
            JOIN projects p ON p.id = col.project_id
            JOIN project_members pm ON pm.project_id = col.project_id AND pm.user_id = ?
            WHERE (lower(c.title) LIKE lower(?) ESCAPE '\\' OR lower(c.description) LIKE lower(?) ESCAPE '\\')
+             AND p.is_personal = 0
              ${projectId ? 'AND col.project_id = ?' : ''}
            ORDER BY c.updated_at DESC LIMIT 50`,
         )

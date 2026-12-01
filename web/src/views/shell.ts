@@ -55,6 +55,15 @@ function renderView(path: string): View {
   const params = new URLSearchParams(location.search);
   const section = sectionFor(path);
   if (section === 'projects') {
+    const boardMatch = /^\/projects\/([0-9a-f-]{36})\/boards\/([0-9a-f-]{36})/i.exec(path);
+    if (boardMatch) {
+      return renderBoard({
+        projectId: boardMatch[1],
+        boardId: boardMatch[2],
+        cardId: params.get('card') ?? undefined,
+        projectMode: true,
+      });
+    }
     const match = /^\/projects\/([0-9a-f-]{36})/i.exec(path);
     return renderProjects({ projectId: match?.[1] });
   }
@@ -63,6 +72,7 @@ function renderView(path: string): View {
       projectId: params.get('project') ?? undefined,
       boardId: params.get('board') ?? undefined,
       cardId: params.get('card') ?? undefined,
+      projectMode: Boolean(params.get('project')),
     });
   }
   if (section === 'chat') {

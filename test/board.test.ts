@@ -54,10 +54,37 @@ describe('shared projects, rich cards and project chat', () => {
   });
 
   it('creates a shared project, syncs its chat and protects it from outsiders', async () => {
-    const initial = await alice.request<{ project: Project; projects: Project[] }>('/api/board');
-    assert.equal(initial.status, 200);
-    assert.equal(initial.body.project.role, 'owner');
-    assert.ok(initial.body.projects.length >= 1);
+    const personal = await alice.request<{
+      personal: boolean;
+      project: null;
+      board: { id: string };
+      boards: Array<{ id: string }>;
+      columns: Array<{ id: string; cards: Array<{ id: string }> }>;
+    }>('/api/board');
+    assert.equal(personal.status, 200);
+    assert.equal(personal.body.personal, true);
+    assert.equal(personal.body.project, null);
+    assert.equal(personal.body.boards.length, 1);
+    assert.equal(personal.body.columns.length, 3);
+
+    const personalCard = await alice.request<{ card: { id: string } }>('/api/board/cards', {
+      method: 'POST',
+      body: { columnId: personal.body.columns[0]!.id, title: 'Promemoria personale' },
+      csrf: true,
+    });
+    assert.equal(personalCard.status, 200);
+    const personalWithCard = await alice.request<{
+      columns: Array<{ cards: Array<{ id: string }> }>;
+    }>('/api/board');
+    assert.ok(
+      personalWithCard.body.columns.some((column) =>
+        column.cards.some((card) => card.id === personalCard.body.card.id),
+      ),
+    );
+
+    const projects = await alice.request<{ projects: Project[] }>('/api/projects');
+    assert.equal(projects.status, 200);
+    assert.ok(!projects.body.projects.some((project) => project.name === 'Bacheca personale'));
 
     const created = await alice.request<{ project: Project }>('/api/projects', {
       method: 'POST',
@@ -68,6 +95,34 @@ describe('shared projects, rich cards and project chat', () => {
     const project = created.body.project;
     assert.ok(project.id);
     assert.ok(project.chatRoomId);
+
+    const projectBoard = await alice.request<{ project: Project; board: { id: string } }>(
+      `/api/board?project=${project.id}`,
+    );
+    assert.equal(projectBoard.status, 200);
+    assert.equal(projectBoard.body.project.id, project.id);
+    assert.notEqual(projectBoard.body.board.id, personal.body.board.id);
+
+    const personalAgain = await alice.request<{ personal: boolean; board: { id: string } }>('/api/board');
+    assert.equal(personalAgain.status, 200);
+    assert.equal(personalAgain.body.personal, true);
+    assert.equal(personalAgain.body.board.id, personal.body.board.id);
+
+    const personalBoard = await alice.request<{ board: { id: string } }>('/api/board/boards', {
+      method: 'POST',
+      body: { name: 'Note personali' },
+      csrf: true,
+    });
+    assert.equal(personalBoard.status, 200);
+    const personalList = await alice.request<{ boards: Array<{ id: string }> }>('/api/board');
+    assert.ok(personalList.body.boards.some((board) => board.id === personalBoard.body.board.id));
+    assert.ok(!personalList.body.boards.some((board) => board.id === projectBoard.body.board.id));
+    assert.equal((await alice.request(`/api/board?board=${projectBoard.body.board.id}`)).status, 404);
+
+    const bobPersonal = await bob.request<{ board: { id: string } }>('/api/board');
+    assert.equal(bobPersonal.status, 200);
+    assert.notEqual(bobPersonal.body.board.id, personal.body.board.id);
+    assert.equal((await bob.request(`/api/board?board=${personalBoard.body.board.id}`)).status, 404);
 
     const bobId = context.runtime.ctx.db.prepare('SELECT id FROM users WHERE username = ?').get('bob') as {
       id: string;
@@ -229,7 +284,7 @@ describe('shared projects, rich cards and project chat', () => {
   });
 });
 
-describe('schema v5 to v8 migration', () => {
+describe('schema v5 to v9 migration', () => {
   it('assigns existing board columns to a default project and board, keeping their cards', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
     const dbPath = path.join(dir, 'old.db');
@@ -266,7 +321,7 @@ describe('schema v5 to v8 migration', () => {
     old.close();
 
     const migrated = openDatabase({ dbPath } as never);
-    assert.equal(getMeta(migrated, 'schema_version'), '8');
+    assert.equal(getMeta(migrated, 'schema_version'), '9');
     const project = migrated.prepare("SELECT id, name FROM projects WHERE owner_id = 'u1'").get() as {
       id: string;
       name: string;

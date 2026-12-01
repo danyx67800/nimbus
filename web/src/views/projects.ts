@@ -756,7 +756,7 @@ export function renderProjects(options: { projectId?: string } = {}): View {
         class: 'project-board-card',
         onclick: (event: MouseEvent) => {
           if ((event.target as Element).closest('button, a')) return;
-          navigate(`/board?project=${encodeURIComponent(detail!.project.id)}&board=${encodeURIComponent(board.id)}`);
+          navigate(`/projects/${encodeURIComponent(detail!.project.id)}/boards/${encodeURIComponent(board.id)}`);
         },
       },
       h(
@@ -790,7 +790,7 @@ export function renderProjects(options: { projectId?: string } = {}): View {
         'a',
         {
           class: 'btn small',
-          href: `/board?project=${encodeURIComponent(detail!.project.id)}&board=${encodeURIComponent(board.id)}`,
+          href: `/projects/${encodeURIComponent(detail!.project.id)}/boards/${encodeURIComponent(board.id)}`,
         },
         t('common.open'),
         icon('arrow', 14),
@@ -886,7 +886,7 @@ export function renderProjects(options: { projectId?: string } = {}): View {
   function openTaskCard(task: ProjectActivity): void {
     if (!detail) return;
     navigate(
-      `/board?project=${encodeURIComponent(detail.project.id)}&board=${encodeURIComponent(task.boardId)}&card=${encodeURIComponent(task.id)}`,
+      `/projects/${encodeURIComponent(detail.project.id)}/boards/${encodeURIComponent(task.boardId)}?card=${encodeURIComponent(task.id)}`,
     );
   }
 
@@ -1120,9 +1120,7 @@ export function renderProjects(options: { projectId?: string } = {}): View {
                       type: 'button',
                       class: 'project-mini-row',
                       onclick: () =>
-                        navigate(
-                          `/board?project=${encodeURIComponent(project.id)}&board=${encodeURIComponent(board.id)}`,
-                        ),
+                        navigate(`/projects/${encodeURIComponent(project.id)}/boards/${encodeURIComponent(board.id)}`),
                     },
                     icon('kanban', 16),
                     h('span', { class: 'grow', text: board.name }),

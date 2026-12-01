@@ -139,7 +139,8 @@ interface BoardSummary {
 }
 
 interface BoardResponse {
-  project: BoardProject;
+  personal: boolean;
+  project: BoardProject | null;
   projects: BoardProject[];
   board: BoardSummary;
   boards: BoardSummary[];
@@ -221,7 +222,10 @@ function createStatusPill(
   return button;
 }
 
-export function renderBoard(options: { projectId?: string; boardId?: string; cardId?: string } = {}): View {
+export function renderBoard(
+  options: { projectId?: string; boardId?: string; cardId?: string; projectMode?: boolean } = {},
+): View {
+  const projectMode = options.projectMode ?? Boolean(options.projectId);
   let columns: BoardColumn[] = [];
   let project: BoardProject | null = null;
   let projects: BoardProject[] = [];
@@ -232,6 +236,27 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   let currentProjectId = options.projectId ?? null;
   let currentBoardId = options.boardId ?? null;
   let pendingCardId = options.cardId ?? null;
+
+  function personalBoardPath(boardId?: string | null, cardId?: string | null): string {
+    const params = new URLSearchParams();
+    if (boardId) params.set('board', boardId);
+    if (cardId) params.set('card', cardId);
+    return params.size > 0 ? `/board?${params.toString()}` : '/board';
+  }
+
+  function projectBoardPath(projectId: string, boardId?: string | null, cardId?: string | null): string {
+    if (!boardId) return `/projects/${encodeURIComponent(projectId)}?tab=boards`;
+    const params = new URLSearchParams();
+    if (cardId) params.set('card', cardId);
+    const suffix = params.size > 0 ? `?${params.toString()}` : '';
+    return `/projects/${encodeURIComponent(projectId)}/boards/${encodeURIComponent(boardId)}${suffix}`;
+  }
+
+  function boardPath(boardId?: string | null, cardId?: string | null): string {
+    return projectMode && currentProjectId
+      ? projectBoardPath(currentProjectId, boardId, cardId)
+      : personalBoardPath(boardId, cardId);
+  }
   let loading = true;
   let failed = false;
   let disposed = false;
@@ -328,6 +353,19 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     },
     icon('more', 18),
   );
+  const backButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn small board-back',
+      hidden: true,
+      onclick: () => {
+        if (project) navigate(`/projects/${encodeURIComponent(project.id)}?tab=boards`);
+      },
+    },
+    icon('arrowLeft', 14),
+    h('span', { text: t('common.back') }),
+  );
 
   const boardEl = h('div', { class: 'board', 'aria-busy': 'true' });
   const page = h('div', { class: 'stack board-page' });
@@ -350,15 +388,12 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   function openBoardPicker(anchor: HTMLElement): void {
-    if (!project) return;
     const items: MenuItem[] = boards.map((entry) => ({
       label: entry.name,
       iconName: 'kanban',
       selected: entry.id === board?.id,
       onClick: () => {
-        if (entry.id !== board?.id) {
-          navigate(`/board?project=${encodeURIComponent(project!.id)}&board=${encodeURIComponent(entry.id)}`);
-        }
+        if (entry.id !== board?.id) navigate(boardPath(entry.id));
       },
     }));
     items.push({ label: t('board.newBoard'), iconName: 'plus', onClick: () => void createBoard() });
@@ -379,7 +414,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   async function createBoard(): Promise<void> {
-    if (!project) return;
+    if (projectMode && !project) return;
     const name = await promptDialog({
       title: t('board.newBoard'),
       label: t('board.boardName'),
@@ -388,12 +423,14 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     });
     if (!name) return;
     try {
-      const response = await api<{ board: BoardSummary }>(`/api/projects/${encodeURIComponent(project.id)}/boards`, {
-        method: 'POST',
-        body: { name },
-      });
+      const response = projectMode
+        ? await api<{ board: BoardSummary }>(`/api/projects/${encodeURIComponent(project!.id)}/boards`, {
+            method: 'POST',
+            body: { name },
+          })
+        : await api<{ board: BoardSummary }>('/api/board/boards', { method: 'POST', body: { name } });
       toast(t('board.boardCreated'), 'success');
-      navigate(`/board?project=${encodeURIComponent(project.id)}&board=${encodeURIComponent(response.board.id)}`);
+      navigate(boardPath(response.board.id));
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
@@ -412,7 +449,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   async function deleteBoard(): Promise<void> {
-    if (!board || !project) return;
+    if (!board) return;
     const confirmed = await confirmDialog({
       title: t('board.deleteBoard'),
       message: t('board.deleteBoardText', { name: board.name }),
@@ -423,14 +460,14 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     try {
       await api(`/api/board/boards/${encodeURIComponent(board.id)}`, { method: 'DELETE' });
       toast(t('board.boardDeleted'), 'success');
-      navigate(`/board?project=${encodeURIComponent(project.id)}`);
+      navigate(projectMode && project ? `/projects/${encodeURIComponent(project.id)}?tab=boards` : '/board');
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
   }
 
   function openProjectMenu(anchor: HTMLElement): void {
-    if (!project) return;
+    if (!project || !projectMode) return;
     const items: MenuItem[] = [];
     if (project.role === 'owner') {
       items.push({ label: t('board.projectSettings'), iconName: 'settings', onClick: () => openProjectSettings() });
@@ -453,18 +490,10 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   function syncUrl(): void {
-    if (!currentProjectId) return;
-    const url = new URL(location.href);
-    let changed = false;
-    if (url.searchParams.get('project') !== currentProjectId) {
-      url.searchParams.set('project', currentProjectId);
-      changed = true;
-    }
-    if (currentBoardId && url.searchParams.get('board') !== currentBoardId) {
-      url.searchParams.set('board', currentBoardId);
-      changed = true;
-    }
-    if (changed) history.replaceState(null, '', `${url.pathname}${url.search}`);
+    if (!currentBoardId) return;
+    const cardId = new URL(location.href).searchParams.get('card');
+    const next = boardPath(currentBoardId, cardId);
+    if (next !== `${location.pathname}${location.search}`) history.replaceState(null, '', next);
   }
 
   function clearCardParam(): void {
@@ -475,18 +504,23 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   function renderHeader(): void {
-    projectNameEl.textContent = project?.name ?? t('board.title');
-    projectDescriptionEl.textContent = project?.description || t('board.subtitle');
+    projectNameEl.textContent = projectMode ? (project?.name ?? t('board.title')) : t('board.title');
+    projectDescriptionEl.textContent = projectMode
+      ? project?.description || t('board.subtitle')
+      : t('board.personalSubtitle');
     projectPickerName.textContent = project?.name ?? t('board.title');
     boardPickerName.textContent = board?.name ?? t('board.defaultBoard');
-    boardPicker.hidden = !project || boards.length === 0;
-    boardPicker.disabled = !project;
+    boardPicker.hidden = boards.length === 0;
+    boardPicker.disabled = boards.length === 0;
     boardMenuButton.hidden = !board;
+    backButton.hidden = !projectMode || !project;
     const chatRoomId = project?.chatRoomId ?? null;
     const unread = chatRoomId ? (state.rooms.find((room) => room.id === chatRoomId)?.unread ?? 0) : 0;
     chatBadge.textContent = String(unread);
     chatBadge.hidden = unread === 0;
+    chatButton.hidden = !projectMode;
     chatButton.disabled = !project?.chatRoomId;
+    membersButton.hidden = !projectMode;
     membersButton.disabled = !project;
     const memberLabel = project
       ? members.length === 1
@@ -496,15 +530,15 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     const label = membersButton.querySelector('.board-members-label');
     if (label) label.textContent = memberLabel;
     membersButton.setAttribute('aria-label', memberLabel);
-    projectMenuButton.hidden = !project;
-    projectPicker.hidden = !project;
-    projectPicker.disabled = !project;
+    projectMenuButton.hidden = !projectMode || !project;
+    projectPicker.hidden = true;
+    projectPicker.disabled = true;
   }
 
   async function load(): Promise<void> {
     try {
       const params = new URLSearchParams();
-      if (currentProjectId) params.set('project', currentProjectId);
+      if (projectMode && currentProjectId) params.set('project', currentProjectId);
       if (currentBoardId) params.set('board', currentBoardId);
       const suffix = params.toString() ? `?${params.toString()}` : '';
       const response = await api<BoardResponse>(`/api/board${suffix}`);
@@ -516,7 +550,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
       members = response.members;
       labels = response.labels;
       columns = response.columns;
-      currentProjectId = response.project.id;
+      currentProjectId = response.project?.id ?? null;
       currentBoardId = response.board.id;
       syncUrl();
       failed = false;
@@ -577,7 +611,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   function openProjectSettings(): void {
-    if (!project) return;
+    if (!project || !projectMode) return;
     const name = h('input', { class: 'input', maxlength: '80', value: project.name });
     const description = h('textarea', {
       class: 'input board-description-input',
@@ -633,7 +667,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   async function deleteProject(): Promise<void> {
-    if (!project) return;
+    if (!project || !projectMode) return;
     const confirmed = await confirmDialog({
       title: t('board.deleteProject'),
       message: t('board.deleteProjectText', { name: project.name }),
@@ -644,14 +678,14 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     try {
       await api(`/api/projects/${encodeURIComponent(project.id)}`, { method: 'DELETE' });
       toast(t('board.projectDeleted'), 'success');
-      navigate('/board', { replace: true });
+      navigate('/projects', { replace: true });
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
   }
 
   function openMembers(): void {
-    if (!project) return;
+    if (!project || !projectMode) return;
     const currentProject = project;
     const list = h('div', { class: 'board-member-list' });
     const renderMemberRows = (): void => {
@@ -768,7 +802,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   function openLabelsManager(): void {
-    if (!project) return;
+    if (!project || !projectMode) return;
     const list = h('div', { class: 'board-label-manager' });
     const nameInput = h('input', {
       class: 'input',
@@ -869,7 +903,8 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
   }
 
   async function createColumn(): Promise<void> {
-    if (!project || !board) return;
+    if (!board) return;
+    const boardId = board.id;
     const title = await promptDialog({
       title: t('board.newColumn'),
       label: t('board.columnName'),
@@ -878,7 +913,11 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     });
     if (!title) return;
     await mutate(
-      () => api('/api/board/columns', { method: 'POST', body: { boardId: board?.id, projectId: project?.id, title } }),
+      () =>
+        api('/api/board/columns', {
+          method: 'POST',
+          body: { boardId, projectId: projectMode ? project?.id : undefined, title },
+        }),
       t('board.columnCreated'),
     );
   }
@@ -1047,18 +1086,20 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
           }),
         );
       }
-      labelsRow.append(
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'btn small board-chip-button',
-            onclick: (event: MouseEvent) => openLabelMenu(event.currentTarget as HTMLElement),
-          },
-          icon('tag', 13),
-          t('board.labels'),
-        ),
-      );
+      if (projectMode) {
+        labelsRow.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn small board-chip-button',
+              onclick: (event: MouseEvent) => openLabelMenu(event.currentTarget as HTMLElement),
+            },
+            icon('tag', 13),
+            t('board.labels'),
+          ),
+        );
+      }
     };
 
     const toggleLabel = async (label: BoardLabel): Promise<void> => {
@@ -1097,7 +1138,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     };
 
     const openLabelCreator = (): void => {
-      if (!project) return;
+      if (!project || !projectMode) return;
       const name = h('input', { class: 'input', maxlength: '40', placeholder: t('board.labelName') });
       const color = h('input', {
         type: 'color',
@@ -1142,6 +1183,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
 
     const renderAssignees = (): void => {
       assigneesRow.replaceChildren();
+      if (!projectMode) return;
       if (card.assignees.length === 0) {
         assigneesRow.append(h('span', { class: 'soft', text: t('board.noAssignees') }));
       }
@@ -1170,6 +1212,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     };
 
     const openAssigneeMenu = (anchor: HTMLElement): void => {
+      if (!projectMode) return;
       showMenu(
         anchor,
         members.map((member) => ({
@@ -1206,7 +1249,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
       icon('paperclip', 14),
       t('board.uploadAttachment'),
     );
-    const projectId = project?.id ?? null;
+    const projectId = projectMode ? (project?.id ?? null) : null;
     const pickButton = projectId
       ? h(
           'button',
@@ -1396,7 +1439,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
       if (!file) return;
       uploadButton.disabled = true;
       try {
-        const uploaded = await uploadAndWait(file, null, undefined, project?.id);
+        const uploaded = await uploadAndWait(file, null, undefined, projectMode ? project?.id : undefined);
         await attachFile(uploaded.id);
       } catch (error) {
         toast(errorMessage(error), 'error');
@@ -1797,18 +1840,22 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
           h(
             'div',
             { class: 'board-editor-facts' },
-            h(
-              'div',
-              { class: 'board-editor-block' },
-              h('span', { class: 'board-editor-kicker', text: t('board.labels') }),
-              labelsRow,
-            ),
-            h(
-              'div',
-              { class: 'board-editor-block' },
-              h('span', { class: 'board-editor-kicker', text: t('board.assignees') }),
-              assigneesRow,
-            ),
+            projectMode
+              ? h(
+                  'div',
+                  { class: 'board-editor-block' },
+                  h('span', { class: 'board-editor-kicker', text: t('board.labels') }),
+                  labelsRow,
+                )
+              : null,
+            projectMode
+              ? h(
+                  'div',
+                  { class: 'board-editor-block' },
+                  h('span', { class: 'board-editor-kicker', text: t('board.assignees') }),
+                  assigneesRow,
+                )
+              : null,
             h(
               'div',
               { class: 'board-editor-block board-editor-due' },
@@ -2359,6 +2406,7 @@ export function renderBoard(options: { projectId?: string; boardId?: string; car
     h(
       'div',
       { class: 'actions board-head-actions' },
+      backButton,
       chatButton,
       membersButton,
       projectMenuButton,

@@ -56,6 +56,7 @@ type BoardCardRow = {
   description: string;
   status: string;
   column_title: string;
+  board_id: string;
   project_id: string;
   project_name: string;
   updated_at: number;
@@ -69,6 +70,7 @@ type BoardTaskRow = {
   status: string;
   card_title: string;
   column_title: string;
+  board_id: string;
   project_id: string;
   project_name: string;
   updated_at: number;
@@ -181,12 +183,12 @@ export function registerSearchRoutes(app: FastifyInstance, ctx: AppContext): voi
     const boardCardRows = db
       .prepare(
         `SELECT c.id, c.title, c.description, c.status, c.updated_at, col.title AS column_title,
-                p.id AS project_id, p.name AS project_name
+                col.board_id AS board_id, p.id AS project_id, p.name AS project_name
          FROM board_cards c
          JOIN board_columns col ON col.id = c.column_id
          JOIN projects p ON p.id = col.project_id
          JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-         WHERE (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
+         WHERE p.is_personal = 0 AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
          ORDER BY c.updated_at DESC
          LIMIT ?`,
       )
@@ -195,14 +197,14 @@ export function registerSearchRoutes(app: FastifyInstance, ctx: AppContext): voi
     const boardTaskRows = db
       .prepare(
         `SELECT t.id, t.card_id, t.title, t.notes, t.status, t.updated_at,
-                c.title AS card_title, col.title AS column_title,
+                c.title AS card_title, col.title AS column_title, col.board_id AS board_id,
                 p.id AS project_id, p.name AS project_name
          FROM board_card_tasks t
          JOIN board_cards c ON c.id = t.card_id
          JOIN board_columns col ON col.id = c.column_id
          JOIN projects p ON p.id = col.project_id
          JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-         WHERE (t.title LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')
+         WHERE p.is_personal = 0 AND (t.title LIKE ? ESCAPE '\\' OR t.notes LIKE ? ESCAPE '\\')
          ORDER BY t.updated_at DESC
          LIMIT ?`,
       )
@@ -219,6 +221,7 @@ export function registerSearchRoutes(app: FastifyInstance, ctx: AppContext): voi
         columnTitle: row.column_title,
         projectId: row.project_id,
         projectName: row.project_name,
+        boardId: row.board_id,
         updatedAt: Number(row.updated_at),
       })),
       ...boardTaskRows.map((row) => ({
@@ -232,6 +235,7 @@ export function registerSearchRoutes(app: FastifyInstance, ctx: AppContext): voi
         cardTitle: row.card_title,
         projectId: row.project_id,
         projectName: row.project_name,
+        boardId: row.board_id,
         updatedAt: Number(row.updated_at),
       })),
     ]

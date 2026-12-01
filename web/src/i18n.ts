@@ -153,6 +153,7 @@ const it: Record<string, string> = {
   'board.title': 'Bacheca',
   'board.subtitle':
     'Organizza il progetto in colonne. Ogni scheda contiene le sue attività da spuntare, da fare a completate.',
+  'board.personalSubtitle': 'Le tue bacheche personali, separate dai progetti condivisi.',
   'board.newColumn': 'Nuova colonna',
   'board.columnName': 'Nome colonna',
   'board.columnPlaceholder': 'Es. Idee, In revisione…',
@@ -927,6 +928,7 @@ const en: Record<string, string> = {
 
   'board.title': 'Board',
   'board.subtitle': 'Organize your project in columns. Each card holds its own tasks to check off, from to do to done.',
+  'board.personalSubtitle': 'Your personal boards, separate from shared projects.',
   'board.newColumn': 'New column',
   'board.columnName': 'Column name',
   'board.columnPlaceholder': 'E.g. Ideas, In review…',

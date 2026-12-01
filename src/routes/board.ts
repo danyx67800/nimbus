@@ -21,6 +21,7 @@ type ProjectRow = {
   owner_id: string;
   name: string;
   description: string;
+  is_personal: number;
   chat_room_id: string | null;
   used_bytes: number;
   quota_bytes: number;
@@ -232,6 +233,7 @@ function projectsForUser(db: AppContext['db'], userId: string): ProjectListRow[]
                WHERE col.project_id = p.id AND c.status != 'done') AS open_card_count,
               (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.deleted_at IS NULL) AS file_count
        FROM projects p JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+       WHERE p.is_personal = 0
        ORDER BY p.updated_at DESC, p.created_at DESC`,
     )
     .all(userId) as unknown as ProjectListRow[];
@@ -510,27 +512,36 @@ function cardCount(db: AppContext['db'], columnId: string): number {
   return Number(row.n);
 }
 
-function createProjectRecord(ctx: AppContext, ownerId: string, name: string, description: string): ProjectAccessRow {
+function createProjectRecord(
+  ctx: AppContext,
+  ownerId: string,
+  name: string,
+  description: string,
+  personal = false,
+): ProjectAccessRow {
   const { db } = ctx;
   const id = newId();
   const now = nowMs();
   db.prepare(
-    `INSERT INTO projects (id, owner_id, name, description, quota_bytes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, ownerId, name, description, ctx.config.defaultQuotaBytes, now, now);
+    `INSERT INTO projects (id, owner_id, name, description, is_personal, quota_bytes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, ownerId, name, description, personal ? 1 : 0, ctx.config.defaultQuotaBytes, now, now);
   db.prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(
     id,
     ownerId,
     now,
   );
-  createProjectWorkspace(ctx, id, ownerId, description);
+  if (personal) ensureProjectBoard(db, id, ownerId);
+  else createProjectWorkspace(ctx, id, ownerId, description);
   return { ...getProjectRow(db, id)!, role: 'owner' };
 }
 
-function ensureDefaultProject(ctx: AppContext, userId: string): ProjectAccessRow {
-  const existing = projectsForUser(ctx.db, userId)[0];
+function ensurePersonalWorkspace(ctx: AppContext, userId: string): ProjectAccessRow {
+  const existing = ctx.db
+    .prepare("SELECT p.*, 'owner' AS role FROM projects p WHERE p.owner_id = ? AND p.is_personal = 1")
+    .get(userId) as ProjectAccessRow | undefined;
   if (existing) return existing;
-  return withTransaction(ctx.db, () => createProjectRecord(ctx, userId, 'Bacheca', ''));
+  return withTransaction(ctx.db, () => createProjectRecord(ctx, userId, 'Bacheca personale', '', true));
 }
 
 function syncProjectChatMembers(ctx: AppContext, project: ProjectRow, roomId: string): void {
@@ -801,7 +812,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
       }),
       req.body,
     );
-    const count = db.prepare('SELECT COUNT(*) AS n FROM projects WHERE owner_id = ?').get(user.id) as { n: number };
+    const count = db
+      .prepare('SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND is_personal = 0')
+      .get(user.id) as { n: number };
     if (Number(count.n) >= MAX_PROJECTS) throw conflict(`Puoi creare al massimo ${MAX_PROJECTS} progetti`);
     const project = withTransaction(db, () =>
       createProjectRecord(
@@ -820,27 +833,51 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
   app.get('/api/board', async (req) => {
     const { user } = requireAuth(req);
     const query = req.query as { project?: string; board?: string };
+    const personal = !query.project;
     const project = query.project
       ? requireProject(db, assertUuid(query.project, 'project'), user.id)
-      : ensureDefaultProject(ctx, user.id);
-    const chatRoomId = ensureProjectChat(ctx, {
-      ...project,
-      chat_room_id: getProjectRow(db, project.id)?.chat_room_id ?? null,
-    });
+      : ensurePersonalWorkspace(ctx, user.id);
+    const chatRoomId = personal
+      ? null
+      : ensureProjectChat(ctx, {
+          ...project,
+          chat_room_id: getProjectRow(db, project.id)?.chat_room_id ?? null,
+        });
     const fresh = getProjectRow(db, project.id);
     if (!fresh) throw notFound('Progetto non trovato');
     const defaultBoard = ensureProjectBoard(db, project.id, fresh.owner_id).board;
     const board = query.board ? requireBoard(db, assertUuid(query.board, 'board'), user.id, project.id) : defaultBoard;
-    const members = projectMembers(db, project.id);
+    const members = personal ? [] : projectMembers(db, project.id);
     return {
-      project: projectJson({ ...fresh, role: project.role }, members.length, chatRoomId),
-      projects: projectsForUser(db, user.id).map((row) => projectJson(row, Number(row.member_count))),
+      personal,
+      project: personal ? null : projectJson({ ...fresh, role: project.role }, members.length, chatRoomId),
+      projects: personal ? [] : projectsForUser(db, user.id).map((row) => projectJson(row, Number(row.member_count))),
       board: boardJson(board),
       boards: projectBoards(db, project.id).map(boardJson),
       members: members.map((member) => memberJson(ctx, member)),
-      labels: labelsForProject(db, project.id).map(labelJson),
+      labels: personal ? [] : labelsForProject(db, project.id).map(labelJson),
       columns: loadBoard(ctx, board.id),
     };
+  });
+
+  app.post('/api/board/boards', async (req) => {
+    const { user } = requireAuth(req);
+    const body = parseBody(
+      z.object({ name: z.string().trim().min(1).max(80), description: z.string().max(2000).optional() }),
+      req.body,
+    );
+    const workspace = ensurePersonalWorkspace(ctx, user.id);
+    if (projectBoards(db, workspace.id).length >= MAX_BOARDS)
+      throw conflict(`Puoi avere al massimo ${MAX_BOARDS} bacheche personali`);
+    const board = createBoardRecord(
+      db,
+      workspace.id,
+      user.id,
+      sanitizePlainText(body.name, 80),
+      body.description === undefined ? '' : sanitizePlainText(body.description, 2000),
+    );
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(nowMs(), workspace.id);
+    return { board: boardJson(board) };
   });
 
   app.post('/api/projects/:id/boards', async (req) => {
@@ -914,8 +951,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     const id = assertUuid((req.params as { id?: string }).id, 'board');
     const board = requireBoard(db, id, user.id);
     if (board.role !== 'owner') throw forbidden('Solo il proprietario del progetto può eliminare una bacheca');
-    if (projectBoards(db, board.project_id).length <= 1)
-      throw conflict('Il progetto deve mantenere almeno una bacheca');
+    if (projectBoards(db, board.project_id).length <= 1) throw conflict('Deve rimanere almeno una bacheca');
     db.prepare('DELETE FROM project_boards WHERE id = ?').run(id);
     db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(nowMs(), board.project_id);
     return { ok: true };
