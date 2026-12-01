@@ -11,7 +11,10 @@ import {
   createBoardRecord,
   createProjectWorkspace,
   ensureProjectBoard,
+  moveWorkspaceBoards,
   projectBoards,
+  workspaceHasMetadata,
+  workspaceIsEmpty,
 } from '../projects/service.js';
 import { removeBlobIfExists } from '../storage.js';
 import { assertUuid, newId, nowMs, sanitizePlainText } from '../util.js';
@@ -878,6 +881,44 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     );
     db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(nowMs(), workspace.id);
     return { board: boardJson(board) };
+  });
+
+  app.post('/api/projects/:id/to-personal', async (req) => {
+    const { user } = requireAuth(req);
+    const projectId = assertUuid((req.params as { id?: string }).id, 'project');
+    const project = requireProjectOwner(db, projectId, user.id);
+    if (project.is_personal) throw badRequest('Il progetto è già la Bacheca personale');
+    const members = db.prepare('SELECT COUNT(*) AS n FROM project_members WHERE project_id = ?').get(projectId) as {
+      n: number;
+    };
+    if (Number(members.n) > 1) throw conflict('Un progetto condiviso non può diventare la Bacheca personale');
+    const personal = ensurePersonalWorkspace(ctx, user.id);
+    if (personal.id === projectId) throw badRequest('Il progetto è già la Bacheca personale');
+    const now = nowMs();
+    withTransaction(db, () => {
+      if (!workspaceIsEmpty(db, personal.id)) moveWorkspaceBoards(db, personal.id, projectId);
+      if (workspaceHasMetadata(db, personal.id)) {
+        db.prepare('UPDATE projects SET is_personal = 0, updated_at = ? WHERE id = ?').run(now, personal.id);
+      } else {
+        db.prepare('DELETE FROM projects WHERE id = ?').run(personal.id);
+      }
+      db.prepare('UPDATE projects SET is_personal = 1, updated_at = ? WHERE id = ?').run(now, projectId);
+    });
+    const fresh = getProjectRow(db, projectId);
+    if (!fresh) throw notFound('Progetto non trovato');
+    return { project: projectJson({ ...fresh, role: 'owner' }, 1) };
+  });
+
+  app.post('/api/board/to-project', async (req) => {
+    const { user } = requireAuth(req);
+    const personal = ensurePersonalWorkspace(ctx, user.id);
+    const now = nowMs();
+    db.prepare('UPDATE projects SET is_personal = 0, updated_at = ? WHERE id = ?').run(now, personal.id);
+    const project = getProjectRow(db, personal.id);
+    if (!project) throw notFound('Bacheca non trovata');
+    // Keep exactly one personal workspace ready for the Bacheca page.
+    ensurePersonalWorkspace(ctx, user.id);
+    return { project: projectJson({ ...project, role: 'owner' }, 1) };
   });
 
   app.post('/api/projects/:id/boards', async (req) => {

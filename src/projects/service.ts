@@ -70,6 +70,52 @@ export function ensureProjectBoard(
   return { board: createBoardRecord(db, projectId, ownerId, name), created: true };
 }
 
+/** Moves every board of a workspace into another one, appending them after the existing boards. */
+export function moveWorkspaceBoards(db: AppContext['db'], fromProjectId: string, toProjectId: string): void {
+  const position = db
+    .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM project_boards WHERE project_id = ?')
+    .get(toProjectId) as { next: number };
+  db.prepare('UPDATE project_boards SET project_id = ?, position = position + ? WHERE project_id = ?').run(
+    toProjectId,
+    Number(position.next),
+    fromProjectId,
+  );
+  db.prepare('UPDATE board_columns SET project_id = ? WHERE project_id = ?').run(toProjectId, fromProjectId);
+  db.prepare('UPDATE board_labels SET project_id = ? WHERE project_id = ?').run(toProjectId, fromProjectId);
+}
+
+/** True when the workspace only holds its initial empty board (or no boards at all). */
+export function workspaceIsEmpty(db: AppContext['db'], projectId: string): boolean {
+  const boards = db.prepare('SELECT COUNT(*) AS n FROM project_boards WHERE project_id = ?').get(projectId) as {
+    n: number;
+  };
+  if (Number(boards.n) === 0) return true;
+  const cards = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM board_cards c
+       JOIN board_columns col ON col.id = c.column_id WHERE col.project_id = ?`,
+    )
+    .get(projectId) as { n: number };
+  const labels = db.prepare('SELECT COUNT(*) AS n FROM board_labels WHERE project_id = ?').get(projectId) as {
+    n: number;
+  };
+  return Number(boards.n) <= 1 && Number(cards.n) === 0 && Number(labels.n) === 0;
+}
+
+/** Notes, files or a project chat would be lost if the workspace were deleted. */
+export function workspaceHasMetadata(db: AppContext['db'], projectId: string): boolean {
+  const notes = db.prepare('SELECT COUNT(*) AS n FROM project_notes WHERE project_id = ?').get(projectId) as {
+    n: number;
+  };
+  const files = db
+    .prepare('SELECT COUNT(*) AS n FROM files WHERE project_id = ? AND deleted_at IS NULL')
+    .get(projectId) as { n: number };
+  const project = db.prepare('SELECT chat_room_id FROM projects WHERE id = ?').get(projectId) as
+    | { chat_room_id: string | null }
+    | undefined;
+  return Number(notes.n) > 0 || Number(files.n) > 0 || Boolean(project?.chat_room_id);
+}
+
 /** Creates the default board, its columns and the starter documentation note for a new project. */
 export function createProjectWorkspace(
   ctx: AppContext,

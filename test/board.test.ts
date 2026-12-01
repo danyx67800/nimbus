@@ -872,3 +872,103 @@ describe('project workspace: boards, activities, notes and shared storage', () =
     assert.equal(remaining.body.notes.length, 1);
   });
 });
+
+describe('moving workspaces between Bacheca and projects', () => {
+  let context: TestRuntime;
+  let admin: Client;
+  let user: Client;
+
+  before(async () => {
+    context = await createRuntime();
+    admin = await makeAdmin(context.base);
+    user = await createUser(admin, 'mover', 'MovingBoards42!');
+  });
+
+  after(async () => {
+    await context.close();
+  });
+
+  it('moves a project with its boards into the Bacheca and back', async () => {
+    const initial = await user.request<{ board: { id: string } }>('/api/board');
+    assert.equal(initial.status, 200);
+    const initialBoard = initial.body.board.id;
+
+    const created = await user.request<{ project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: { name: 'Archivio' },
+      csrf: true,
+    });
+    assert.equal(created.status, 200);
+    const projectId = created.body.project.id;
+
+    const projectBoard = await user.request<WorkspaceBoardResponse>(`/api/board?project=${projectId}`);
+    assert.equal(projectBoard.status, 200);
+    const card = await user.request<{ card: { id: string } }>('/api/board/cards', {
+      method: 'POST',
+      body: { columnId: projectBoard.body.columns[0]!.id, title: 'Scheda archivio' },
+      csrf: true,
+    });
+    assert.equal(card.status, 200);
+    const extra = await user.request<{ board: WorkspaceBoard }>(`/api/projects/${projectId}/boards`, {
+      method: 'POST',
+      body: { name: 'Idee' },
+      csrf: true,
+    });
+    assert.equal(extra.status, 200);
+
+    const moved = await user.request(`/api/projects/${projectId}/to-personal`, { method: 'POST', csrf: true });
+    assert.equal(moved.status, 200);
+
+    const projects = await user.request<{ projects: Array<{ id: string }> }>('/api/projects');
+    assert.ok(!projects.body.projects.some((project) => project.id === projectId));
+
+    const personal = await user.request<WorkspaceBoardResponse & { personal: boolean }>('/api/board');
+    assert.equal(personal.status, 200);
+    assert.equal(personal.body.personal, true);
+    assert.ok(personal.body.boards.some((board) => board.name === 'Bacheca'));
+    assert.ok(personal.body.boards.some((board) => board.name === 'Idee'));
+    assert.ok(personal.body.columns.some((column) => column.cards.some((entry) => entry.title === 'Scheda archivio')));
+
+    const back = await user.request<{ project: { id: string } }>('/api/board/to-project', {
+      method: 'POST',
+      csrf: true,
+    });
+    assert.equal(back.status, 200);
+    assert.equal(back.body.project.id, projectId);
+
+    const projectsAgain = await user.request<{ projects: Array<{ id: string; boardCount: number }> }>('/api/projects');
+    const converted = projectsAgain.body.projects.find((project) => project.id === projectId);
+    assert.ok(converted);
+    assert.equal(converted.boardCount, 2);
+
+    const fresh = await user.request<{ board: { id: string } }>('/api/board');
+    assert.notEqual(fresh.body.board.id, initialBoard);
+    const reopened = await user.request<WorkspaceBoardResponse>(`/api/board?project=${projectId}`);
+    assert.ok(reopened.body.boards.some((board) => board.name === 'Idee'));
+    assert.ok(reopened.body.columns.some((column) => column.cards.some((entry) => entry.title === 'Scheda archivio')));
+  });
+
+  it('refuses to move a shared project into the Bacheca', async () => {
+    const created = await user.request<{ project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: { name: 'Condiviso' },
+      csrf: true,
+    });
+    const projectId = created.body.project.id;
+    const adminMe = await admin.request<{ user: { id: string } }>('/api/auth/me');
+    const added = await user.request(`/api/projects/${projectId}/members`, {
+      method: 'POST',
+      body: { userId: adminMe.body.user.id },
+      csrf: true,
+    });
+    assert.equal(added.status, 200);
+    assert.equal(
+      (await user.request(`/api/projects/${projectId}/to-personal`, { method: 'POST', csrf: true })).status,
+      409,
+    );
+    assert.equal(
+      (await admin.request(`/api/projects/${projectId}/to-personal`, { method: 'POST', csrf: true })).status,
+      403,
+    );
+  });
+});

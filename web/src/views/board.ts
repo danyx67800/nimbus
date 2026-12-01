@@ -341,6 +341,17 @@ export function renderBoard(
     icon('users', 15),
     h('span', { class: 'board-members-label' }),
   );
+  const movePersonalButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn small',
+      hidden: true,
+      onclick: () => void movePersonalToProjects(),
+    },
+    icon('briefcase', 15),
+    h('span', { text: t('board.moveToProjects') }),
+  );
   const projectMenuButton = h(
     'button',
     {
@@ -466,6 +477,23 @@ export function renderBoard(
     }
   }
 
+  async function movePersonalToProjects(): Promise<void> {
+    if (!board) return;
+    const confirmed = await confirmDialog({
+      title: t('board.moveToProjects'),
+      message: t('board.moveToProjectsText'),
+      confirmLabel: t('board.moveToProjects'),
+    });
+    if (!confirmed) return;
+    try {
+      const response = await api<{ project: { id: string } }>('/api/board/to-project', { method: 'POST' });
+      toast(t('board.movedToProjects'), 'success');
+      navigate(`/projects/${encodeURIComponent(response.project.id)}`);
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    }
+  }
+
   function openProjectMenu(anchor: HTMLElement): void {
     if (!project || !projectMode) return;
     const items: MenuItem[] = [];
@@ -530,6 +558,7 @@ export function renderBoard(
     const label = membersButton.querySelector('.board-members-label');
     if (label) label.textContent = memberLabel;
     membersButton.setAttribute('aria-label', memberLabel);
+    movePersonalButton.hidden = projectMode || !board;
     projectMenuButton.hidden = !projectMode || !project;
     projectPicker.hidden = true;
     projectPicker.disabled = true;
@@ -2407,6 +2436,7 @@ export function renderBoard(
       'div',
       { class: 'actions board-head-actions' },
       backButton,
+      movePersonalButton,
       chatButton,
       membersButton,
       projectMenuButton,

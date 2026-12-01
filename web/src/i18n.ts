@@ -278,6 +278,10 @@ const it: Record<string, string> = {
   'board.boardNamePlaceholder': 'Es. Pianificazione, Sprint…',
   'board.boardCreated': 'Bacheca creata',
   'board.boardDeleted': 'Bacheca eliminata',
+  'board.moveToProjects': 'Sposta nei Progetti',
+  'board.moveToProjectsText':
+    'La Bacheca diventerà un progetto con tutte le sue bacheche. La ritroverai in Progetti e la Bacheca ripartirà vuota.',
+  'board.movedToProjects': 'Bacheca spostata nei Progetti',
 
   'projects.title': 'Progetti',
   'projects.subtitle':
@@ -298,6 +302,10 @@ const it: Record<string, string> = {
   'projects.storageHint': 'Lo spazio è condiviso da tutti i membri del progetto ed è separato dai file personali.',
   'projects.updated': 'Aggiornato {time}',
   'projects.settings': 'Impostazioni progetto',
+  'projects.moveToBoard': 'Sposta nella Bacheca',
+  'projects.moveToBoardText':
+    'Il progetto “{name}” e le sue bacheche diventeranno personali. Le bacheche già presenti nella Bacheca verranno unite.',
+  'projects.movedToBoard': 'Progetto spostato nella Bacheca',
   'projects.deleteProject': 'Elimina progetto',
   'projects.deleteProjectText':
     'Il progetto “{name}”, le bacheche, le note e tutti i file condivisi verranno eliminati definitivamente.',
@@ -1053,6 +1061,10 @@ const en: Record<string, string> = {
   'board.boardNamePlaceholder': 'E.g. Planning, Sprint…',
   'board.boardCreated': 'Board created',
   'board.boardDeleted': 'Board deleted',
+  'board.moveToProjects': 'Move to Projects',
+  'board.moveToProjectsText':
+    'The Bacheca will become a project with all its boards. You will find it in Projects and the Bacheca will start empty.',
+  'board.movedToProjects': 'Bacheca moved to Projects',
 
   'projects.title': 'Projects',
   'projects.subtitle':
@@ -1073,6 +1085,10 @@ const en: Record<string, string> = {
   'projects.storageHint': 'Storage is shared by every project member and kept separate from personal files.',
   'projects.updated': 'Updated {time}',
   'projects.settings': 'Project settings',
+  'projects.moveToBoard': 'Move to Bacheca',
+  'projects.moveToBoardText':
+    'Project “{name}” and its boards will become personal. Boards already in the Bacheca will be merged.',
+  'projects.movedToBoard': 'Project moved to Bacheca',
   'projects.deleteProject': 'Delete project',
   'projects.deleteProjectText': 'Project “{name}”, its boards, notes and all shared files will be permanently deleted.',
   'projects.projectDeleted': 'Project deleted',

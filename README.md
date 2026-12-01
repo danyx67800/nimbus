@@ -9,7 +9,7 @@ Nessun servizio cloud, nessuna CDN, nessuna telemetria: il browser carica solo a
 ## Funzionalità
 
 - **Ricerca globale**: barra in alto e spotlight con scorciatoia `⌘K` / `Ctrl K`, ricerca file e navigazione rapida.
-- **Bacheca personale**: bacheche private separate dai Progetti, con selettore dedicato, colonne, schede, checklist, scadenze, allegati e commenti.
+- **Bacheca personale**: bacheche private separate dai Progetti, con selettore dedicato, colonne, schede, checklist, scadenze, allegati e commenti. Un progetto può essere spostato nella Bacheca e la Bacheca può diventare un progetto, senza perdere bacheche o schede.
 - **Progetti**: workspace condivisi in stile Trello con membri e ruoli, bacheche multiple, etichette, scadenze, assegnatari, allegati, foto di copertina, commenti, drag & drop e chat di gruppo.
 - **File**: cartelle, drag & drop multiplo, upload a chunk riprendibile, download, anteprime (immagini, PDF, video, audio, testo), rinomina, sposta, copia, preferiti, cestino con ripristino, ricerca, versioni.
 - **Condivisione**: con altri utenti (lettura/scrittura) e link pubblici con password, scadenza, limite download e revoca.
@@ -174,10 +174,10 @@ Pubblicazione:
 
    ```bash
    docker buildx build --platform linux/amd64,linux/arm64 \
-     -t ghcr.io/danyx67800/nimbus:1.5.2 --push .
+     -t ghcr.io/danyx67800/nimbus:1.6.0 --push .
    ```
 
-2. L'immagine è già riferita come `ghcr.io/danyx67800/nimbus:1.5.2` in `umbrel/nimbus-app/docker-compose.yml`.
+2. L'immagine è già riferita come `ghcr.io/danyx67800/nimbus:1.6.0` in `umbrel/nimbus-app/docker-compose.yml`.
 3. Per generare un pacchetto autonomo:
 
    ```bash

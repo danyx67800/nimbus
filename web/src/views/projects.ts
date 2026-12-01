@@ -641,6 +641,23 @@ export function renderProjects(options: { projectId?: string } = {}): View {
     }
   }
 
+  async function moveToBoard(): Promise<void> {
+    if (!detail) return;
+    const confirmed = await confirmDialog({
+      title: t('projects.moveToBoard'),
+      message: t('projects.moveToBoardText', { name: detail.project.name }),
+      confirmLabel: t('projects.moveToBoard'),
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/projects/${encodeURIComponent(detail.project.id)}/to-personal`, { method: 'POST' });
+      toast(t('projects.movedToBoard'), 'success');
+      navigate('/board');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    }
+  }
+
   function openProjectMenu(anchor: HTMLElement): void {
     if (!detail) return;
     const items: MenuItem[] = [];
@@ -1603,6 +1620,14 @@ export function renderProjects(options: { projectId?: string } = {}): View {
               },
               icon('chat', 15),
               t('board.projectChat'),
+            )
+          : null,
+        detail.project.role === 'owner' && detail.stats.members <= 1
+          ? h(
+              'button',
+              { type: 'button', class: 'btn small', onclick: () => void moveToBoard() },
+              icon('kanban', 15),
+              t('projects.moveToBoard'),
             )
           : null,
         h(
