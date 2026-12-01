@@ -9,7 +9,7 @@ Nessun servizio cloud, nessuna CDN, nessuna telemetria: il browser carica solo a
 ## Funzionalità
 
 - **Ricerca globale**: barra in alto e spotlight con scorciatoia `⌘K` / `Ctrl K`, ricerca file e navigazione rapida.
-- **Bacheca personale e condivisa**: bacheche separate dai Progetti, con selettore dedicato, colonne, schede, checklist, scadenze, allegati e commenti. Un progetto può essere spostato nella Bacheca e la Bacheca può diventare un progetto, senza perdere bacheche o schede. Se il progetto è condiviso, qualsiasi membro può spostarlo: la Bacheca resta accessibile agli stessi membri e compare nella loro sezione Bacheca.
+- **Bacheca personale e condivisa**: bacheche separate dai Progetti, con selettore dedicato, colonne, schede, checklist, scadenze, allegati e commenti. Ogni progetto spostato crea una **Bacheca separata**, senza unire le bacheche nella Bacheca predefinita. Se il progetto è condiviso, qualsiasi membro può spostarlo e la Bacheca resta accessibile agli stessi membri. Una Bacheca può tornare nei Progetti senza perdere bacheche o schede.
 - **Progetti**: workspace condivisi in stile Trello con membri e ruoli, bacheche multiple, etichette, scadenze, assegnatari, allegati, foto di copertina, commenti, drag & drop e chat di gruppo.
 - **File**: cartelle, drag & drop multiplo, upload a chunk riprendibile, download, anteprime (immagini, PDF, video, audio, testo), rinomina, sposta, copia, preferiti, cestino con ripristino, ricerca, versioni.
 - **Condivisione**: con altri utenti (lettura/scrittura) e link pubblici con password, scadenza, limite download e revoca.
@@ -174,10 +174,10 @@ Pubblicazione:
 
    ```bash
    docker buildx build --platform linux/amd64,linux/arm64 \
-     -t ghcr.io/danyx67800/nimbus:1.7.0 --push .
+     -t ghcr.io/danyx67800/nimbus:1.7.1 --push .
    ```
 
-2. L'immagine è già riferita come `ghcr.io/danyx67800/nimbus:1.7.0` in `umbrel/nimbus-app/docker-compose.yml`.
+2. L'immagine è già riferita come `ghcr.io/danyx67800/nimbus:1.7.1` in `umbrel/nimbus-app/docker-compose.yml`.
 3. Per generare un pacchetto autonomo:
 
    ```bash

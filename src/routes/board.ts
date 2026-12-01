@@ -11,10 +11,7 @@ import {
   createBoardRecord,
   createProjectWorkspace,
   ensureProjectBoard,
-  moveWorkspaceBoards,
   projectBoards,
-  workspaceHasMetadata,
-  workspaceIsEmpty,
 } from '../projects/service.js';
 import { removeBlobIfExists } from '../storage.js';
 import { assertUuid, newId, nowMs, sanitizePlainText } from '../util.js';
@@ -41,7 +38,7 @@ type ProjectListRow = ProjectAccessRow & {
   file_count: number;
 };
 
-type SharedBachecaRow = {
+type MovedBachecaRow = {
   id: string;
   name: string;
   description: string;
@@ -252,20 +249,20 @@ function projectsForUser(db: AppContext['db'], userId: string): ProjectListRow[]
     .all(userId) as unknown as ProjectListRow[];
 }
 
-function sharedBachecheForUser(db: AppContext['db'], userId: string): SharedBachecaRow[] {
+function movedBachecheForUser(db: AppContext['db'], userId: string, kind: 2 | 3): MovedBachecaRow[] {
   return db
     .prepare(
       `SELECT p.id, p.name, p.description, p.owner_id, p.updated_at,
               (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) AS member_count,
               (SELECT COUNT(*) FROM project_boards b WHERE b.project_id = p.id) AS board_count
        FROM projects p JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-       WHERE p.is_personal = 2
+       WHERE p.is_personal = ?
        ORDER BY p.updated_at DESC, p.created_at DESC`,
     )
-    .all(userId) as unknown as SharedBachecaRow[];
+    .all(userId, kind) as unknown as MovedBachecaRow[];
 }
 
-function sharedBachecaJson(row: SharedBachecaRow): Record<string, unknown> {
+function movedBachecaJson(row: MovedBachecaRow): Record<string, unknown> {
   return {
     id: row.id,
     name: row.name,
@@ -889,9 +886,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     return {
       personal,
       sharedWorkspace: !personal && fresh.is_personal === 2,
+      personalBacheca: !personal && fresh.is_personal === 3,
       project: personal ? null : projectJson({ ...fresh, role: project.role }, members.length, chatRoomId),
       projects: personal ? [] : projectsForUser(db, user.id).map((row) => projectJson(row, Number(row.member_count))),
-      shared: personal ? sharedBachecheForUser(db, user.id).map(sharedBachecaJson) : [],
+      shared: personal ? movedBachecheForUser(db, user.id, 2).map(movedBachecaJson) : [],
+      personalBachecas: personal ? movedBachecheForUser(db, user.id, 3).map(movedBachecaJson) : [],
       board: boardJson(board),
       boards: projectBoards(db, project.id).map(boardJson),
       members: members.map((member) => memberJson(ctx, member)),
@@ -935,29 +934,30 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
       db.prepare('UPDATE projects SET is_personal = 2, updated_at = ? WHERE id = ?').run(now, projectId);
       const shared = getProjectRow(db, projectId);
       if (!shared) throw notFound('Progetto non trovato');
-      return { shared: true, project: projectJson({ ...shared, role: project.role }, memberCount) };
+      return {
+        shared: true,
+        personalBacheca: false,
+        project: projectJson({ ...shared, role: project.role }, memberCount),
+      };
     }
-    const personal = ensurePersonalWorkspace(ctx, user.id);
-    if (personal.id === projectId) throw badRequest('Il progetto è già la Bacheca personale');
-    withTransaction(db, () => {
-      if (!workspaceIsEmpty(db, personal.id)) moveWorkspaceBoards(db, personal.id, projectId);
-      if (workspaceHasMetadata(db, personal.id)) {
-        db.prepare('UPDATE projects SET is_personal = 0, updated_at = ? WHERE id = ?').run(now, personal.id);
-      } else {
-        db.prepare('DELETE FROM projects WHERE id = ?').run(personal.id);
-      }
-      db.prepare('UPDATE projects SET is_personal = 1, updated_at = ? WHERE id = ?').run(now, projectId);
-    });
+    // A single-member project gets its own personal Bacheca instead of being
+    // merged into the default one: each moved project stays separate.
+    db.prepare('UPDATE projects SET is_personal = 3, updated_at = ? WHERE id = ?').run(now, projectId);
     const fresh = getProjectRow(db, projectId);
     if (!fresh) throw notFound('Progetto non trovato');
-    return { shared: false, project: projectJson({ ...fresh, role: project.role }, 1) };
+    return {
+      shared: false,
+      personalBacheca: true,
+      project: projectJson({ ...fresh, role: project.role }, 1),
+    };
   });
 
   app.post('/api/projects/:id/to-project', async (req) => {
     const { user } = requireAuth(req);
     const projectId = assertUuid((req.params as { id?: string }).id, 'project');
     const project = requireProject(db, projectId, user.id);
-    if (project.is_personal !== 2) throw badRequest('Il progetto non è una Bacheca condivisa');
+    if (project.is_personal !== 2 && project.is_personal !== 3)
+      throw badRequest('Il progetto non è una Bacheca spostata');
     const members = db.prepare('SELECT COUNT(*) AS n FROM project_members WHERE project_id = ?').get(projectId) as {
       n: number;
     };

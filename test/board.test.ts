@@ -916,20 +916,40 @@ describe('moving workspaces between Bacheca and projects', () => {
     });
     assert.equal(extra.status, 200);
 
-    const moved = await user.request(`/api/projects/${projectId}/to-personal`, { method: 'POST', csrf: true });
+    const moved = await user.request<{ personalBacheca: boolean }>(`/api/projects/${projectId}/to-personal`, {
+      method: 'POST',
+      csrf: true,
+    });
     assert.equal(moved.status, 200);
+    assert.equal(moved.body.personalBacheca, true);
 
     const projects = await user.request<{ projects: Array<{ id: string }> }>('/api/projects');
     assert.ok(!projects.body.projects.some((project) => project.id === projectId));
 
-    const personal = await user.request<WorkspaceBoardResponse & { personal: boolean }>('/api/board');
+    const personal = await user.request<
+      WorkspaceBoardResponse & {
+        personal: boolean;
+        personalBachecas: Array<{ id: string; boardCount: number }>;
+      }
+    >('/api/board');
     assert.equal(personal.status, 200);
     assert.equal(personal.body.personal, true);
-    assert.ok(personal.body.boards.some((board) => board.name === 'Bacheca'));
-    assert.ok(personal.body.boards.some((board) => board.name === 'Idee'));
-    assert.ok(personal.body.columns.some((column) => column.cards.some((entry) => entry.title === 'Scheda archivio')));
+    assert.equal(personal.body.board.id, initialBoard);
+    assert.ok(!personal.body.boards.some((board) => board.id === projectBoard.body.board.id));
+    const bacheca = personal.body.personalBachecas.find((entry) => entry.id === projectId);
+    assert.ok(bacheca);
+    assert.equal(bacheca.boardCount, 2);
 
-    const back = await user.request<{ project: { id: string } }>('/api/board/to-project', {
+    const opened = await user.request<WorkspaceBoardResponse & { personalBacheca: boolean; sharedWorkspace: boolean }>(
+      `/api/board?project=${projectId}`,
+    );
+    assert.equal(opened.status, 200);
+    assert.equal(opened.body.personalBacheca, true);
+    assert.equal(opened.body.sharedWorkspace, false);
+    assert.ok(opened.body.boards.some((board) => board.name === 'Idee'));
+    assert.ok(opened.body.columns.some((column) => column.cards.some((entry) => entry.title === 'Scheda archivio')));
+
+    const back = await user.request<{ project: { id: string } }>(`/api/projects/${projectId}/to-project`, {
       method: 'POST',
       csrf: true,
     });
@@ -942,10 +962,70 @@ describe('moving workspaces between Bacheca and projects', () => {
     assert.equal(converted.boardCount, 2);
 
     const fresh = await user.request<{ board: { id: string } }>('/api/board');
-    assert.notEqual(fresh.body.board.id, initialBoard);
+    assert.equal(fresh.body.board.id, initialBoard);
     const reopened = await user.request<WorkspaceBoardResponse>(`/api/board?project=${projectId}`);
     assert.ok(reopened.body.boards.some((board) => board.name === 'Idee'));
     assert.ok(reopened.body.columns.some((column) => column.cards.some((entry) => entry.title === 'Scheda archivio')));
+  });
+
+  it('creates a separate Bacheca for every moved project', async () => {
+    const first = await user.request<{ project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: { name: 'Primo archivio' },
+      csrf: true,
+    });
+    const second = await user.request<{ project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: { name: 'Secondo archivio' },
+      csrf: true,
+    });
+    const firstId = first.body.project.id;
+    const secondId = second.body.project.id;
+    const firstBoard = await user.request<WorkspaceBoardResponse>(`/api/board?project=${firstId}`);
+    const secondBoard = await user.request<WorkspaceBoardResponse>(`/api/board?project=${secondId}`);
+    await user.request(`/api/projects/${firstId}/boards`, {
+      method: 'POST',
+      body: { name: 'Solo primo' },
+      csrf: true,
+    });
+    await user.request(`/api/projects/${secondId}/boards`, {
+      method: 'POST',
+      body: { name: 'Solo secondo' },
+      csrf: true,
+    });
+
+    assert.equal(
+      (await user.request(`/api/projects/${firstId}/to-personal`, { method: 'POST', csrf: true })).status,
+      200,
+    );
+    assert.equal(
+      (await user.request(`/api/projects/${secondId}/to-personal`, { method: 'POST', csrf: true })).status,
+      200,
+    );
+
+    const personal = await user.request<
+      WorkspaceBoardResponse & { personalBachecas: Array<{ id: string; boardCount: number }> }
+    >('/api/board');
+    assert.ok(!personal.body.boards.some((board) => board.id === firstBoard.body.board.id));
+    assert.ok(!personal.body.boards.some((board) => board.id === secondBoard.body.board.id));
+    const moved = personal.body.personalBachecas.filter((entry) => entry.id === firstId || entry.id === secondId);
+    assert.equal(moved.length, 2);
+
+    const openedFirst = await user.request<WorkspaceBoardResponse>(`/api/board?project=${firstId}`);
+    const openedSecond = await user.request<WorkspaceBoardResponse>(`/api/board?project=${secondId}`);
+    assert.notEqual(openedFirst.body.board.id, openedSecond.body.board.id);
+    assert.ok(openedFirst.body.boards.some((board) => board.name === 'Solo primo'));
+    assert.ok(!openedFirst.body.boards.some((board) => board.name === 'Solo secondo'));
+    assert.ok(openedSecond.body.boards.some((board) => board.name === 'Solo secondo'));
+    assert.ok(!openedSecond.body.boards.some((board) => board.name === 'Solo primo'));
+
+    assert.equal(
+      (await user.request(`/api/projects/${firstId}/to-project`, { method: 'POST', csrf: true })).status,
+      200,
+    );
+    const after = await user.request<{ personalBachecas: Array<{ id: string }> }>('/api/board');
+    assert.ok(!after.body.personalBachecas.some((entry) => entry.id === firstId));
+    assert.ok(after.body.personalBachecas.some((entry) => entry.id === secondId));
   });
 
   it('moves a shared project into a shared Bacheca and keeps every member', async () => {
@@ -964,23 +1044,31 @@ describe('moving workspaces between Bacheca and projects', () => {
     assert.equal(added.status, 200);
 
     // A regular member can migrate the shared project, not only the owner.
-    const moved = await admin.request<{ shared: boolean }>(`/api/projects/${projectId}/to-personal`, {
-      method: 'POST',
-      csrf: true,
-    });
+    const moved = await admin.request<{ shared: boolean; personalBacheca: boolean }>(
+      `/api/projects/${projectId}/to-personal`,
+      {
+        method: 'POST',
+        csrf: true,
+      },
+    );
     assert.equal(moved.status, 200);
     assert.equal(moved.body.shared, true);
+    assert.equal(moved.body.personalBacheca, false);
 
     const userProjects = await user.request<{ projects: Array<{ id: string }> }>('/api/projects');
     assert.ok(!userProjects.body.projects.some((project) => project.id === projectId));
     const adminProjects = await admin.request<{ projects: Array<{ id: string }> }>('/api/projects');
     assert.ok(!adminProjects.body.projects.some((project) => project.id === projectId));
 
-    const adminBoard = await admin.request<{ shared: Array<{ id: string; memberCount: number }> }>('/api/board');
+    const adminBoard = await admin.request<{
+      shared: Array<{ id: string; memberCount: number }>;
+      personalBachecas: Array<{ id: string }>;
+    }>('/api/board');
     assert.equal(adminBoard.status, 200);
     const shared = adminBoard.body.shared.find((entry) => entry.id === projectId);
     assert.ok(shared);
     assert.equal(shared.memberCount, 2);
+    assert.ok(!adminBoard.body.personalBachecas.some((entry) => entry.id === projectId));
 
     const ownerBoard = await user.request<{ shared: Array<{ id: string }> }>('/api/board');
     assert.ok(ownerBoard.body.shared.some((entry) => entry.id === projectId));

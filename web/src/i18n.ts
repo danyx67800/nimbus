@@ -153,7 +153,8 @@ const it: Record<string, string> = {
   'board.title': 'Bacheca',
   'board.subtitle':
     'Organizza il progetto in colonne. Ogni scheda contiene le sue attività da spuntare, da fare a completate.',
-  'board.personalSubtitle': 'Le tue bacheche personali, separate dai progetti condivisi.',
+  'board.personalSubtitle':
+    'La tua Bacheca personale, separata dai Progetti. Qui trovi anche le Bacheche dei progetti spostati.',
   'board.newColumn': 'Nuova colonna',
   'board.columnName': 'Nome colonna',
   'board.columnPlaceholder': 'Es. Idee, In revisione…',
@@ -282,9 +283,14 @@ const it: Record<string, string> = {
   'board.moveToProjectsText':
     'La Bacheca diventerà un progetto con tutte le sue bacheche. La ritroverai in Progetti e la Bacheca ripartirà vuota.',
   'board.moveSharedToProjectsText': 'La Bacheca condivisa tornerà nei Progetti per tutti i suoi membri.',
-  'board.sharedBoards': 'Bacheche condivise',
-  'board.sharedBoardsHint': 'Bacheche migrate da progetti condivisi: mantengono gli stessi membri.',
+  'board.movePersonalBachecaToProjectsText': 'La Bacheca tornerà nei Progetti.',
+  'board.movedBachecas': 'Bacheche spostate',
+  'board.movedBachecasHint':
+    'Ogni progetto spostato ha una Bacheca separata. Se era condiviso, mantiene gli stessi membri.',
   'board.sharedSubtitle': 'Bacheca condivisa con {n} membri.',
+  'board.personalBachecaSubtitle': 'Bacheca personale separata dai Progetti.',
+  'board.oneBoard': '1 bacheca',
+  'board.boardCount': '{n} bacheche',
   'board.movedToProjects': 'Bacheca spostata nei Progetti',
 
   'projects.title': 'Progetti',
@@ -308,7 +314,7 @@ const it: Record<string, string> = {
   'projects.settings': 'Impostazioni progetto',
   'projects.moveToBoard': 'Sposta nella Bacheca',
   'projects.moveToBoardText':
-    'Il progetto “{name}” e le sue bacheche passeranno nella Bacheca. Se il progetto è condiviso, tutti i suoi membri manterranno l’accesso.',
+    'Il progetto “{name}” diventerà una nuova Bacheca separata, con le sue bacheche. Se il progetto è condiviso, tutti i suoi membri manterranno l’accesso.',
   'projects.movedToBoard': 'Progetto spostato nella Bacheca',
   'projects.deleteProject': 'Elimina progetto',
   'projects.deleteProjectText':
@@ -940,7 +946,8 @@ const en: Record<string, string> = {
 
   'board.title': 'Board',
   'board.subtitle': 'Organize your project in columns. Each card holds its own tasks to check off, from to do to done.',
-  'board.personalSubtitle': 'Your personal boards, separate from shared projects.',
+  'board.personalSubtitle':
+    'Your personal Bacheca, separate from Projects. Bachecas moved from projects appear here too.',
   'board.newColumn': 'New column',
   'board.columnName': 'Column name',
   'board.columnPlaceholder': 'E.g. Ideas, In review…',
@@ -1069,9 +1076,13 @@ const en: Record<string, string> = {
   'board.moveToProjectsText':
     'The Bacheca will become a project with all its boards. You will find it in Projects and the Bacheca will start empty.',
   'board.moveSharedToProjectsText': 'The shared Bacheca will return to Projects for all of its members.',
-  'board.sharedBoards': 'Shared Bachecas',
-  'board.sharedBoardsHint': 'Bachecas migrated from shared projects keep the same members.',
+  'board.movePersonalBachecaToProjectsText': 'The Bacheca will return to Projects.',
+  'board.movedBachecas': 'Moved Bachecas',
+  'board.movedBachecasHint': 'Each moved project has its own Bacheca. Shared ones keep the same members.',
   'board.sharedSubtitle': 'Shared Bacheca with {n} members.',
+  'board.personalBachecaSubtitle': 'Personal Bacheca separate from Projects.',
+  'board.oneBoard': '1 board',
+  'board.boardCount': '{n} boards',
   'board.movedToProjects': 'Bacheca moved to Projects',
 
   'projects.title': 'Projects',
@@ -1095,7 +1106,7 @@ const en: Record<string, string> = {
   'projects.settings': 'Project settings',
   'projects.moveToBoard': 'Move to Bacheca',
   'projects.moveToBoardText':
-    'Project “{name}” and its boards will move to the Bacheca. If the project is shared, all of its members will keep access.',
+    'Project “{name}” will become its own Bacheca, with all of its boards. If the project is shared, all of its members will keep access.',
   'projects.movedToBoard': 'Project moved to Bacheca',
   'projects.deleteProject': 'Delete project',
   'projects.deleteProjectText': 'Project “{name}”, its boards, notes and all shared files will be permanently deleted.',
