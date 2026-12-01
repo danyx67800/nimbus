@@ -38,11 +38,12 @@ type ProjectListRow = ProjectAccessRow & {
   file_count: number;
 };
 
-type MovedBachecaRow = {
+type BachecaRow = {
   id: string;
   name: string;
   description: string;
   owner_id: string;
+  is_personal: number;
   member_count: number;
   board_count: number;
   updated_at: number;
@@ -249,20 +250,20 @@ function projectsForUser(db: AppContext['db'], userId: string): ProjectListRow[]
     .all(userId) as unknown as ProjectListRow[];
 }
 
-function movedBachecheForUser(db: AppContext['db'], userId: string, kind: 2 | 3): MovedBachecaRow[] {
+function bachecasForUser(db: AppContext['db'], userId: string): BachecaRow[] {
   return db
     .prepare(
-      `SELECT p.id, p.name, p.description, p.owner_id, p.updated_at,
+      `SELECT p.id, p.name, p.description, p.owner_id, p.is_personal, p.updated_at,
               (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) AS member_count,
               (SELECT COUNT(*) FROM project_boards b WHERE b.project_id = p.id) AS board_count
        FROM projects p JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-       WHERE p.is_personal = ?
-       ORDER BY p.updated_at DESC, p.created_at DESC`,
+       WHERE p.is_personal IN (1, 2, 3)
+       ORDER BY CASE p.is_personal WHEN 1 THEN 0 ELSE 1 END, p.updated_at DESC, p.created_at DESC`,
     )
-    .all(userId, kind) as unknown as MovedBachecaRow[];
+    .all(userId) as unknown as BachecaRow[];
 }
 
-function movedBachecaJson(row: MovedBachecaRow): Record<string, unknown> {
+function bachecaJson(row: BachecaRow): Record<string, unknown> {
   return {
     id: row.id,
     name: row.name,
@@ -271,6 +272,8 @@ function movedBachecaJson(row: MovedBachecaRow): Record<string, unknown> {
     memberCount: Number(row.member_count),
     boardCount: Number(row.board_count),
     updatedAt: Number(row.updated_at),
+    default: row.is_personal === 1,
+    shared: row.is_personal === 2,
   };
 }
 
@@ -865,13 +868,32 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     };
   });
 
+  app.get('/api/board/bachecas', async (req) => {
+    const { user } = requireAuth(req);
+    ensurePersonalWorkspace(ctx, user.id);
+    return { bachecas: bachecasForUser(db, user.id).map(bachecaJson) };
+  });
+
   app.get('/api/board', async (req) => {
     const { user } = requireAuth(req);
-    const query = req.query as { project?: string; board?: string };
+    const query = req.query as { project?: string; bacheca?: string; board?: string };
     const personal = !query.project;
-    const project = query.project
-      ? requireProject(db, assertUuid(query.project, 'project'), user.id)
-      : ensurePersonalWorkspace(ctx, user.id);
+    const selectedBachecaId = !query.project && query.bacheca ? assertUuid(query.bacheca, 'bacheca') : null;
+    let project: ProjectAccessRow;
+    if (query.project) {
+      project = requireProject(db, assertUuid(query.project, 'project'), user.id);
+    } else if (selectedBachecaId) {
+      const selected = db
+        .prepare(
+          `SELECT p.*, 'owner' AS role FROM projects p
+           WHERE p.id = ? AND p.owner_id = ? AND p.is_personal IN (1, 3)`,
+        )
+        .get(selectedBachecaId, user.id) as ProjectAccessRow | undefined;
+      if (!selected) throw notFound('Bacheca non trovata');
+      project = selected;
+    } else {
+      project = ensurePersonalWorkspace(ctx, user.id);
+    }
     const chatRoomId = personal
       ? null
       : ensureProjectChat(ctx, {
@@ -885,12 +907,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     const members = personal ? [] : projectMembers(db, project.id);
     return {
       personal,
-      sharedWorkspace: !personal && fresh.is_personal === 2,
-      personalBacheca: !personal && fresh.is_personal === 3,
+      bachecaId: personal ? project.id : null,
+      bachecaName: personal ? project.name : null,
+      sharedWorkspace: fresh.is_personal === 2,
+      personalBacheca: fresh.is_personal === 3,
       project: personal ? null : projectJson({ ...fresh, role: project.role }, members.length, chatRoomId),
       projects: personal ? [] : projectsForUser(db, user.id).map((row) => projectJson(row, Number(row.member_count))),
-      shared: personal ? movedBachecheForUser(db, user.id, 2).map(movedBachecaJson) : [],
-      personalBachecas: personal ? movedBachecheForUser(db, user.id, 3).map(movedBachecaJson) : [],
       board: boardJson(board),
       boards: projectBoards(db, project.id).map(boardJson),
       members: members.map((member) => memberJson(ctx, member)),

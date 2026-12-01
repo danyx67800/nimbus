@@ -8,6 +8,7 @@ import { openSpotlight, spotlightShortcutLabel } from '../spotlight.js';
 import { state, storageUsed } from '../store.js';
 import { avatarEl, currentPresenceStatus, formatBytes, formatQuota, h, icon, showMenu, toast } from '../ui.js';
 import { renderAdmin } from './admin.js';
+import { renderBachecas } from './bachecas.js';
 import { renderBoard } from './board.js';
 import { renderCalls } from './calls.js';
 import { renderChat } from './chat.js';
@@ -68,8 +69,10 @@ function renderView(path: string): View {
     return renderProjects({ projectId: match?.[1] });
   }
   if (section === 'board') {
+    if (!params.get('project') && !params.get('bacheca')) return renderBachecas();
     return renderBoard({
       projectId: params.get('project') ?? undefined,
+      bachecaId: params.get('bacheca') ?? undefined,
       boardId: params.get('board') ?? undefined,
       cardId: params.get('card') ?? undefined,
       projectMode: Boolean(params.get('project')),

@@ -138,24 +138,14 @@ interface BoardSummary {
   updatedAt: number;
 }
 
-interface MovedBacheca {
-  id: string;
-  name: string;
-  description: string;
-  ownerId: string;
-  memberCount: number;
-  boardCount: number;
-  updatedAt: number;
-}
-
 interface BoardResponse {
   personal: boolean;
   sharedWorkspace?: boolean;
   personalBacheca?: boolean;
+  bachecaId?: string | null;
+  bachecaName?: string | null;
   project: BoardProject | null;
   projects: BoardProject[];
-  shared?: MovedBacheca[];
-  personalBachecas?: MovedBacheca[];
   board: BoardSummary;
   boards: BoardSummary[];
   members: BoardMember[];
@@ -237,7 +227,7 @@ function createStatusPill(
 }
 
 export function renderBoard(
-  options: { projectId?: string; boardId?: string; cardId?: string; projectMode?: boolean } = {},
+  options: { projectId?: string; bachecaId?: string; boardId?: string; cardId?: string; projectMode?: boolean } = {},
 ): View {
   const projectMode = options.projectMode ?? Boolean(options.projectId);
   let columns: BoardColumn[] = [];
@@ -247,16 +237,17 @@ export function renderBoard(
   let boards: BoardSummary[] = [];
   let members: BoardMember[] = [];
   let labels: BoardLabel[] = [];
-  let shared: MovedBacheca[] = [];
-  let personalBachecas: MovedBacheca[] = [];
   let sharedWorkspace = false;
   let personalBacheca = false;
+  let bachecaName: string | null = null;
   let currentProjectId = options.projectId ?? null;
+  let currentBachecaId = options.bachecaId ?? null;
   let currentBoardId = options.boardId ?? null;
   let pendingCardId = options.cardId ?? null;
 
   function personalBoardPath(boardId?: string | null, cardId?: string | null): string {
     const params = new URLSearchParams();
+    if (currentBachecaId) params.set('bacheca', currentBachecaId);
     if (boardId) params.set('board', boardId);
     if (cardId) params.set('card', cardId);
     return params.size > 0 ? `/board?${params.toString()}` : '/board';
@@ -271,9 +262,16 @@ export function renderBoard(
   }
 
   function boardPath(boardId?: string | null, cardId?: string | null): string {
-    return projectMode && currentProjectId
-      ? projectBoardPath(currentProjectId, boardId, cardId)
-      : personalBoardPath(boardId, cardId);
+    if (projectMode && currentProjectId) {
+      if (isMovedBacheca()) {
+        const params = new URLSearchParams({ project: currentProjectId });
+        if (boardId) params.set('board', boardId);
+        if (cardId) params.set('card', cardId);
+        return `/board?${params.toString()}`;
+      }
+      return projectBoardPath(currentProjectId, boardId, cardId);
+    }
+    return personalBoardPath(boardId, cardId);
   }
   let loading = true;
   let failed = false;
@@ -389,8 +387,9 @@ export function renderBoard(
       class: 'btn small board-back',
       hidden: true,
       onclick: () => {
-        if (isMovedBacheca()) navigate('/board');
-        else if (project) navigate(`/projects/${encodeURIComponent(project.id)}?tab=boards`);
+        if (projectMode && !isMovedBacheca() && project)
+          navigate(`/projects/${encodeURIComponent(project.id)}?tab=boards`);
+        else navigate('/board');
       },
     },
     icon('arrowLeft', 14),
@@ -398,11 +397,20 @@ export function renderBoard(
   );
 
   const boardEl = h('div', { class: 'board', 'aria-busy': 'true' });
-  const movedEl = h('div', { class: 'board-moved', hidden: true });
   const page = h('div', { class: 'stack board-page' });
 
   function isMovedBacheca(): boolean {
     return sharedWorkspace || personalBacheca;
+  }
+
+  function workspacePath(): string {
+    if (projectMode && currentProjectId) {
+      return isMovedBacheca()
+        ? `/board?project=${encodeURIComponent(currentProjectId)}`
+        : `/projects/${encodeURIComponent(currentProjectId)}?tab=boards`;
+    }
+    if (currentBachecaId) return `/board?bacheca=${encodeURIComponent(currentBachecaId)}`;
+    return '/board';
   }
 
   function openProjectPicker(anchor: HTMLElement): void {
@@ -450,6 +458,7 @@ export function renderBoard(
 
   async function createBoard(): Promise<void> {
     if (projectMode && !project) return;
+    if (!projectMode && !currentBachecaId) return;
     const name = await promptDialog({
       title: t('board.newBoard'),
       label: t('board.boardName'),
@@ -458,12 +467,11 @@ export function renderBoard(
     });
     if (!name) return;
     try {
-      const response = projectMode
-        ? await api<{ board: BoardSummary }>(`/api/projects/${encodeURIComponent(project!.id)}/boards`, {
-            method: 'POST',
-            body: { name },
-          })
-        : await api<{ board: BoardSummary }>('/api/board/boards', { method: 'POST', body: { name } });
+      const workspaceId = projectMode ? project!.id : currentBachecaId!;
+      const response = await api<{ board: BoardSummary }>(`/api/projects/${encodeURIComponent(workspaceId)}/boards`, {
+        method: 'POST',
+        body: { name },
+      });
       toast(t('board.boardCreated'), 'success');
       navigate(boardPath(response.board.id));
     } catch (error) {
@@ -495,21 +503,16 @@ export function renderBoard(
     try {
       await api(`/api/board/boards/${encodeURIComponent(board.id)}`, { method: 'DELETE' });
       toast(t('board.boardDeleted'), 'success');
-      navigate(
-        projectMode && project
-          ? isMovedBacheca()
-            ? `/board?project=${encodeURIComponent(project.id)}`
-            : `/projects/${encodeURIComponent(project.id)}?tab=boards`
-          : '/board',
-      );
+      navigate(workspacePath());
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
   }
 
   async function movePersonalToProjects(): Promise<void> {
-    if (projectMode) {
-      if (!isMovedBacheca() || !project) return;
+    if (projectMode && (!isMovedBacheca() || !project)) return;
+    const movedProjectId = projectMode ? project?.id : personalBacheca ? currentBachecaId : null;
+    if (movedProjectId) {
       const confirmed = await confirmDialog({
         title: t('board.moveToProjects'),
         message: sharedWorkspace ? t('board.moveSharedToProjectsText') : t('board.movePersonalBachecaToProjectsText'),
@@ -518,7 +521,7 @@ export function renderBoard(
       if (!confirmed) return;
       try {
         const response = await api<{ project: { id: string } }>(
-          `/api/projects/${encodeURIComponent(project.id)}/to-project`,
+          `/api/projects/${encodeURIComponent(movedProjectId)}/to-project`,
           { method: 'POST' },
         );
         toast(t('board.movedToProjects'), 'success');
@@ -582,20 +585,22 @@ export function renderBoard(
   }
 
   function renderHeader(): void {
-    projectNameEl.textContent = projectMode ? (project?.name ?? t('board.title')) : t('board.title');
+    projectNameEl.textContent = projectMode ? (project?.name ?? t('board.title')) : (bachecaName ?? t('board.title'));
     projectDescriptionEl.textContent = projectMode
       ? sharedWorkspace
         ? t('board.sharedSubtitle', { n: members.length })
         : personalBacheca
           ? t('board.personalBachecaSubtitle')
           : project?.description || t('board.subtitle')
-      : t('board.personalSubtitle');
+      : personalBacheca
+        ? t('board.personalBachecaSubtitle')
+        : t('board.defaultBachecaSubtitle');
     projectPickerName.textContent = project?.name ?? t('board.title');
     boardPickerName.textContent = board?.name ?? t('board.defaultBoard');
     boardPicker.hidden = boards.length === 0;
     boardPicker.disabled = boards.length === 0;
     boardMenuButton.hidden = !board;
-    backButton.hidden = !projectMode || !project;
+    backButton.hidden = !projectMode && !currentBachecaId;
     const chatRoomId = project?.chatRoomId ?? null;
     const unread = chatRoomId ? (state.rooms.find((room) => room.id === chatRoomId)?.unread ?? 0) : 0;
     chatBadge.textContent = String(unread);
@@ -612,7 +617,7 @@ export function renderBoard(
     const label = membersButton.querySelector('.board-members-label');
     if (label) label.textContent = memberLabel;
     membersButton.setAttribute('aria-label', memberLabel);
-    movePersonalButton.hidden = projectMode ? !isMovedBacheca() : !board;
+    movePersonalButton.hidden = projectMode ? !isMovedBacheca() : !currentBachecaId;
     projectMenuButton.hidden = !projectMode || !project;
     projectPicker.hidden = true;
     projectPicker.disabled = true;
@@ -622,22 +627,23 @@ export function renderBoard(
     try {
       const params = new URLSearchParams();
       if (projectMode && currentProjectId) params.set('project', currentProjectId);
+      else if (!projectMode && currentBachecaId) params.set('bacheca', currentBachecaId);
       if (currentBoardId) params.set('board', currentBoardId);
       const suffix = params.toString() ? `?${params.toString()}` : '';
       const response = await api<BoardResponse>(`/api/board${suffix}`);
       if (disposed) return;
       project = response.project;
       projects = response.projects;
-      shared = response.shared ?? [];
-      personalBachecas = response.personalBachecas ?? [];
       sharedWorkspace = Boolean(response.sharedWorkspace);
       personalBacheca = Boolean(response.personalBacheca);
+      bachecaName = response.bachecaName ?? null;
       board = response.board;
       boards = response.boards;
       members = response.members;
       labels = response.labels;
       columns = response.columns;
       currentProjectId = response.project?.id ?? null;
+      currentBachecaId = response.bachecaId ?? null;
       currentBoardId = response.board.id;
       syncUrl();
       failed = false;
@@ -2419,65 +2425,8 @@ export function renderBoard(
     );
   }
 
-  function renderMovedBachecas(): void {
-    movedEl.replaceChildren();
-    const moved = [
-      ...personalBachecas.map((entry) => ({ entry, shared: false })),
-      ...shared.map((entry) => ({ entry, shared: true })),
-    ];
-    if (projectMode || moved.length === 0) {
-      movedEl.hidden = true;
-      return;
-    }
-    movedEl.hidden = false;
-    movedEl.append(
-      h(
-        'section',
-        { class: 'project-panel board-moved-panel' },
-        h(
-          'div',
-          { class: 'project-panel-head' },
-          h(
-            'div',
-            {},
-            h('h2', { text: t('board.movedBachecas') }),
-            h('p', { class: 'soft', text: t('board.movedBachecasHint') }),
-          ),
-        ),
-        h(
-          'div',
-          { class: 'project-mini-list' },
-          ...moved.map(({ entry, shared: isShared }) =>
-            h(
-              'button',
-              {
-                type: 'button',
-                class: 'project-mini-row',
-                onclick: () => navigate(`/board?project=${encodeURIComponent(entry.id)}`),
-              },
-              icon(isShared ? 'users' : 'kanban', 16),
-              h('span', { class: 'grow', text: entry.name }),
-              h('span', {
-                class: 'soft',
-                text: isShared
-                  ? entry.memberCount === 1
-                    ? t('board.oneMember')
-                    : t('board.memberCount', { n: entry.memberCount })
-                  : entry.boardCount === 1
-                    ? t('board.oneBoard')
-                    : t('board.boardCount', { n: entry.boardCount }),
-              }),
-              icon('chevron', 14),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   function render(): void {
     clearDropIndicators();
-    renderMovedBachecas();
     boardEl.replaceChildren();
     boardEl.classList.toggle('is-empty', !loading && !failed && columns.length === 0);
     if (loading) {
@@ -2563,7 +2512,7 @@ export function renderBoard(
       ),
     ),
   );
-  page.append(head, movedEl, boardEl);
+  page.append(head, boardEl);
   renderHeader();
   render();
   void load();

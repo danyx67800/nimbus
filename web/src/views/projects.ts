@@ -650,9 +650,16 @@ export function renderProjects(options: { projectId?: string } = {}): View {
     });
     if (!confirmed) return;
     try {
-      await api(`/api/projects/${encodeURIComponent(detail.project.id)}/to-personal`, { method: 'POST' });
+      const response = await api<{ shared?: boolean }>(
+        `/api/projects/${encodeURIComponent(detail.project.id)}/to-personal`,
+        { method: 'POST' },
+      );
       toast(t('projects.movedToBoard'), 'success');
-      navigate(`/board?project=${encodeURIComponent(detail.project.id)}`);
+      navigate(
+        response.shared
+          ? `/board?project=${encodeURIComponent(detail.project.id)}`
+          : `/board?bacheca=${encodeURIComponent(detail.project.id)}`,
+      );
     } catch (error) {
       toast(errorMessage(error), 'error');
     }
