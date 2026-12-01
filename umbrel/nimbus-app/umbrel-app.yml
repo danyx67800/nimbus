@@ -23,20 +23,20 @@ environment:
       49160-49200/udp.
 category: files
 name: Nimbus
-version: "1.5.1"
+version: "1.5.2"
 tagline: File, chat, chiamate e condivisione rapida sul tuo server
 description: >-
   Nimbus è uno spazio personale self-hosted: file cifrati a riposo, chat con
   cronologia, chiamate audio/video WebRTC e condivisione rapida in stile
   AirDrop. Nessun servizio cloud, nessuna telemetria, nessuna CDN.
 releaseNotes: |-
-  Corregge l'aggiornamento alla 1.5.0: le bacheche che erano nella Bacheca
-  tornano nello spazio personale, separate dai Progetti, invece di restare in
-  un progetto. La migrazione allo schema v10 recupera il vecchio spazio
-  Bacheca e unisce le eventuali bacheche create nel frattempo. Corregge anche
-  il caricamento della Bacheca dopo l'aggiornamento, causato dal client
-  precedente rimasto in cache. Schede, checklist, scadenze, allegati e
-  commenti restano disponibili.
+  Completa il recupero delle bacheche dopo l'aggiornamento alla 1.5.0: la
+  migrazione allo schema v11 riconosce il progetto che la 1.4 mostrava nella
+  Bacheca anche se è stato rinominato, lo riporta nello spazio personale e
+  unisce le bacheche create nel frattempo. Schede, checklist, scadenze,
+  allegati e commenti restano disponibili; le bacheche dei progetti restano
+  separate. Corregge anche il caricamento della Bacheca causato dal client
+  precedente rimasto in cache.
 developer: danyx67800
 website: https://github.com/danyx67800/nimbus
 dependencies: []

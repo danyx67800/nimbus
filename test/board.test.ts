@@ -284,7 +284,7 @@ describe('shared projects, rich cards and project chat', () => {
   });
 });
 
-describe('schema v5 to v10 migration', () => {
+describe('schema v5 to v11 migration', () => {
   it('assigns existing board columns to the personal Bacheca, keeping their cards', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
     const dbPath = path.join(dir, 'old.db');
@@ -321,7 +321,7 @@ describe('schema v5 to v10 migration', () => {
     old.close();
 
     const migrated = openDatabase({ dbPath } as never);
-    assert.equal(getMeta(migrated, 'schema_version'), '10');
+    assert.equal(getMeta(migrated, 'schema_version'), '11');
     const project = migrated.prepare("SELECT id, name, is_personal FROM projects WHERE owner_id = 'u1'").get() as {
       id: string;
       name: string;
@@ -426,7 +426,7 @@ describe('schema v5 to v10 migration', () => {
     upgraded.close();
 
     const migrated = openDatabase({ dbPath } as never);
-    assert.equal(getMeta(migrated, 'schema_version'), '10');
+    assert.equal(getMeta(migrated, 'schema_version'), '11');
     const project = migrated.prepare('SELECT id, is_personal FROM projects WHERE id = ?').get(legacy.id) as {
       id: string;
       is_personal: number;
@@ -440,6 +440,195 @@ describe('schema v5 to v10 migration', () => {
     assert.equal(boards[1]?.id, 'b-p');
     const card = migrated.prepare("SELECT title FROM board_cards WHERE id = 'card-p'").get() as { title: string };
     assert.equal(card.title, 'Scheda recente');
+    migrated.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('adopts the project 1.4 showed in the Bacheca, not merely the one named Bacheca', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
+    const dbPath = path.join(dir, 'old.db');
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE users (id TEXT PRIMARY KEY);
+      CREATE TABLE board_columns (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE board_cards (
+        id TEXT PRIMARY KEY,
+        column_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo',
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO meta (key, value) VALUES ('schema_version', '5');
+      INSERT INTO users (id) VALUES ('u1');
+      INSERT INTO board_columns (id, owner_id, title, position, created_at, updated_at)
+        VALUES ('c1', 'u1', 'Da fare', 0, 1, 1);
+    `);
+    old.close();
+
+    const upgraded = openDatabase({ dbPath } as never);
+    const first = upgraded.prepare("SELECT id, created_at FROM projects WHERE owner_id = 'u1'").get() as {
+      id: string;
+      created_at: number;
+    };
+    // Simulate a 1.5.0 database: the old default project is stale, the project
+    // actually shown in the 1.4 Bacheca is "Casa", and an empty personal
+    // workspace was created while opening the Bacheca.
+    setMeta(upgraded, 'schema_version', '9');
+    upgraded
+      .prepare("UPDATE projects SET is_personal = 0, name = 'Bacheca', updated_at = ? WHERE id = ?")
+      .run(first.created_at, first.id);
+    upgraded
+      .prepare(
+        "INSERT INTO projects (id, owner_id, name, description, is_personal, created_at, updated_at) VALUES ('casa', 'u1', 'Casa', '', 0, ?, ?)",
+      )
+      .run(first.created_at + 1, first.created_at + 2);
+    upgraded
+      .prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('casa', 'u1', 'owner', ?)")
+      .run(first.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO project_boards (id, project_id, name, description, position, created_at, updated_at) VALUES ('b-casa', 'casa', 'Bacheca', '', 0, ?, ?)",
+      )
+      .run(first.created_at + 1, first.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO board_columns (id, owner_id, project_id, board_id, title, position, created_at, updated_at) VALUES ('col-casa', 'u1', 'casa', 'b-casa', 'Da fare', 0, ?, ?)",
+      )
+      .run(first.created_at + 1, first.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO board_cards (id, column_id, owner_id, title, position, created_at, updated_at) VALUES ('card-casa', 'col-casa', 'u1', 'Scheda di Casa', 0, ?, ?)",
+      )
+      .run(first.created_at + 1, first.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO projects (id, owner_id, name, description, is_personal, created_at, updated_at) VALUES ('p1', 'u1', 'Bacheca personale', '', 1, ?, ?)",
+      )
+      .run(first.created_at + 3, first.created_at + 3);
+    upgraded
+      .prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('p1', 'u1', 'owner', ?)")
+      .run(first.created_at + 3);
+    upgraded
+      .prepare(
+        "INSERT INTO project_boards (id, project_id, name, description, position, created_at, updated_at) VALUES ('b-p', 'p1', 'Bacheca', '', 0, ?, ?)",
+      )
+      .run(first.created_at + 3, first.created_at + 3);
+    upgraded
+      .prepare(
+        "INSERT INTO board_columns (id, owner_id, project_id, board_id, title, position, created_at, updated_at) VALUES ('col-p', 'u1', 'p1', 'b-p', 'Da fare', 0, ?, ?)",
+      )
+      .run(first.created_at + 3, first.created_at + 3);
+    upgraded.close();
+
+    const migrated = openDatabase({ dbPath } as never);
+    assert.equal(getMeta(migrated, 'schema_version'), '11');
+    const casa = migrated.prepare("SELECT is_personal FROM projects WHERE id = 'casa'").get() as {
+      is_personal: number;
+    };
+    assert.equal(casa.is_personal, 1);
+    const stale = migrated.prepare('SELECT is_personal FROM projects WHERE id = ?').get(first.id) as {
+      is_personal: number;
+    };
+    assert.equal(stale.is_personal, 0);
+    assert.equal((migrated.prepare("SELECT COUNT(*) AS n FROM projects WHERE id = 'p1'").get() as { n: number }).n, 0);
+    const card = migrated.prepare("SELECT title FROM board_cards WHERE id = 'card-casa'").get() as { title: string };
+    assert.equal(card.title, 'Scheda di Casa');
+    migrated.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('recovers a historical project whose name changed after the 1.5.1 update', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
+    const dbPath = path.join(dir, 'old.db');
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE users (id TEXT PRIMARY KEY);
+      CREATE TABLE board_columns (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE board_cards (
+        id TEXT PRIMARY KEY,
+        column_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo',
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO meta (key, value) VALUES ('schema_version', '5');
+      INSERT INTO users (id) VALUES ('u1');
+      INSERT INTO board_columns (id, owner_id, title, position, created_at, updated_at)
+        VALUES ('c1', 'u1', 'Da fare', 0, 1, 1);
+    `);
+    old.close();
+
+    const upgraded = openDatabase({ dbPath } as never);
+    const legacy = upgraded.prepare("SELECT id, created_at FROM projects WHERE owner_id = 'u1'").get() as {
+      id: string;
+      created_at: number;
+    };
+    // Simulate a 1.5.1 database: v10 adopted the workspace, then the project was
+    // renamed and a fresh personal workspace exists from 1.5.0.
+    setMeta(upgraded, 'schema_version', '10');
+    upgraded
+      .prepare("UPDATE projects SET is_personal = 0, name = 'Casa', updated_at = ? WHERE id = ?")
+      .run(legacy.created_at + 2, legacy.id);
+    upgraded
+      .prepare(
+        "INSERT INTO projects (id, owner_id, name, description, is_personal, created_at, updated_at) VALUES ('p1', 'u1', 'Bacheca personale', '', 1, ?, ?)",
+      )
+      .run(legacy.created_at + 3, legacy.created_at + 3);
+    upgraded
+      .prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('p1', 'u1', 'owner', ?)")
+      .run(legacy.created_at + 3);
+    upgraded
+      .prepare(
+        "INSERT INTO project_boards (id, project_id, name, description, position, created_at, updated_at) VALUES ('b-p', 'p1', 'Bacheca', '', 0, ?, ?)",
+      )
+      .run(legacy.created_at + 3, legacy.created_at + 3);
+    upgraded
+      .prepare(
+        "INSERT INTO board_columns (id, owner_id, project_id, board_id, title, position, created_at, updated_at) VALUES ('col-p', 'u1', 'p1', 'b-p', 'Da fare', 0, ?, ?)",
+      )
+      .run(legacy.created_at + 3, legacy.created_at + 3);
+    upgraded
+      .prepare(
+        "INSERT INTO board_cards (id, column_id, owner_id, title, position, created_at, updated_at) VALUES ('card-p', 'col-p', 'u1', 'Scheda personale', 0, ?, ?)",
+      )
+      .run(legacy.created_at + 3, legacy.created_at + 3);
+    upgraded.close();
+
+    const migrated = openDatabase({ dbPath } as never);
+    assert.equal(getMeta(migrated, 'schema_version'), '11');
+    const project = migrated.prepare('SELECT name, is_personal FROM projects WHERE id = ?').get(legacy.id) as {
+      name: string;
+      is_personal: number;
+    };
+    assert.equal(project.name, 'Casa');
+    assert.equal(project.is_personal, 1);
+    assert.equal((migrated.prepare("SELECT COUNT(*) AS n FROM projects WHERE id = 'p1'").get() as { n: number }).n, 0);
+    const card = migrated.prepare("SELECT title FROM board_cards WHERE id = 'card-p'").get() as { title: string };
+    assert.equal(card.title, 'Scheda personale');
     migrated.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });

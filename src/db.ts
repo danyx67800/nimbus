@@ -454,6 +454,36 @@ function hasColumn(db: Db, table: string, column: string): boolean {
   return rows.some((row) => row.name === column);
 }
 
+/** Moves the boards of the temporary personal workspace into the historical one, then removes it. */
+function mergePersonalIntoLegacy(db: Db, legacyId: string, personalId: string): void {
+  const boards = db.prepare('SELECT COUNT(*) AS n FROM project_boards WHERE project_id = ?').get(personalId) as {
+    n: number;
+  };
+  const cards = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM board_cards c
+       JOIN board_columns col ON col.id = c.column_id WHERE col.project_id = ?`,
+    )
+    .get(personalId) as { n: number };
+  if (Number(boards.n) <= 1 && Number(cards.n) === 0) {
+    // The auto-created personal workspace is still empty: drop it.
+    db.prepare('DELETE FROM projects WHERE id = ?').run(personalId);
+    return;
+  }
+  const position = db
+    .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM project_boards WHERE project_id = ?')
+    .get(legacyId) as { next: number };
+  db.prepare('UPDATE project_boards SET project_id = ?, position = position + ? WHERE project_id = ?').run(
+    legacyId,
+    Number(position.next),
+    personalId,
+  );
+  db.prepare('UPDATE board_columns SET project_id = ? WHERE project_id = ?').run(legacyId, personalId);
+  db.prepare('UPDATE board_labels SET project_id = ? WHERE project_id = ?').run(legacyId, personalId);
+  db.prepare('UPDATE project_notes SET project_id = ? WHERE project_id = ?').run(legacyId, personalId);
+  db.prepare('DELETE FROM projects WHERE id = ?').run(personalId);
+}
+
 export function openDatabase(config: Config): Db {
   fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
   const db = new DatabaseSync(config.dbPath);
@@ -615,56 +645,79 @@ export function openDatabase(config: Config): Db {
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS projects_personal_owner ON projects(owner_id) WHERE is_personal = 1');
     const users = db.prepare('SELECT id FROM users').all() as Array<{ id: string }>;
     for (const user of users) {
+      const personal = db
+        .prepare('SELECT id, created_at FROM projects WHERE owner_id = ? AND is_personal = 1')
+        .get(user.id) as { id: string; created_at: number } | undefined;
+      // 1.4 showed the most recently updated project in the Bacheca, so that is
+      // the workspace to adopt. It must predate the personal one created by 1.5.
       const legacy = db
         .prepare(
           `SELECT p.id, p.created_at FROM projects p
            WHERE p.owner_id = ? AND p.is_personal = 0
-             AND lower(trim(p.name)) = 'bacheca' AND trim(p.description) = ''
              AND (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) = 1
              AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = p.owner_id)
              AND EXISTS (SELECT 1 FROM project_boards b WHERE b.project_id = p.id)
-           ORDER BY p.created_at ASC LIMIT 1`,
+             ${personal ? 'AND p.created_at < ?' : ''}
+           ORDER BY p.updated_at DESC, p.created_at DESC LIMIT 1`,
         )
-        .get(user.id) as { id: string; created_at: number } | undefined;
+        .get(...(personal ? [user.id, personal.created_at] : [user.id])) as
+        | { id: string; created_at: number }
+        | undefined;
       if (!legacy) continue;
-      const personal = db
-        .prepare('SELECT id, created_at FROM projects WHERE owner_id = ? AND is_personal = 1')
-        .get(user.id) as { id: string; created_at: number } | undefined;
       // Only adopt workspaces that predate the personal one created by 1.5.
       if (personal && Number(personal.created_at) <= Number(legacy.created_at)) continue;
       withTransaction(db, () => {
-        if (personal) {
-          const boards = db
-            .prepare('SELECT COUNT(*) AS n FROM project_boards WHERE project_id = ?')
-            .get(personal.id) as { n: number };
-          const cards = db
-            .prepare(
-              `SELECT COUNT(*) AS n FROM board_cards c
-               JOIN board_columns col ON col.id = c.column_id WHERE col.project_id = ?`,
-            )
-            .get(personal.id) as { n: number };
-          if (Number(boards.n) <= 1 && Number(cards.n) === 0) {
-            // The auto-created personal workspace is still empty: drop it.
-            db.prepare('DELETE FROM projects WHERE id = ?').run(personal.id);
-          } else {
-            const position = db
-              .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM project_boards WHERE project_id = ?')
-              .get(legacy.id) as { next: number };
-            db.prepare('UPDATE project_boards SET project_id = ?, position = position + ? WHERE project_id = ?').run(
-              legacy.id,
-              Number(position.next),
-              personal.id,
-            );
-            db.prepare('UPDATE board_columns SET project_id = ? WHERE project_id = ?').run(legacy.id, personal.id);
-            db.prepare('UPDATE board_labels SET project_id = ? WHERE project_id = ?').run(legacy.id, personal.id);
-            db.prepare('UPDATE project_notes SET project_id = ? WHERE project_id = ?').run(legacy.id, personal.id);
-            db.prepare('DELETE FROM projects WHERE id = ?').run(personal.id);
-          }
-        }
+        if (personal) mergePersonalIntoLegacy(db, legacy.id, personal.id);
         db.prepare('UPDATE projects SET is_personal = 1 WHERE id = ?').run(legacy.id);
       });
     }
     setMeta(db, 'schema_version', '10');
+    version = 10;
+  }
+  if (version < 11) {
+    // A renamed historical project could have been missed by v10. Reconsider the
+    // project 1.4 showed in the Bacheca, or correct an empty wrong adoption.
+    const users = db.prepare('SELECT id FROM users').all() as Array<{ id: string }>;
+    for (const user of users) {
+      const personal = db
+        .prepare('SELECT id, name FROM projects WHERE owner_id = ? AND is_personal = 1')
+        .get(user.id) as { id: string; name: string } | undefined;
+      if (!personal) continue;
+      const personalCards = db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM board_cards c
+           JOIN board_columns col ON col.id = c.column_id WHERE col.project_id = ?`,
+        )
+        .get(personal.id) as { n: number };
+      const autoWorkspace = personal.name === 'Bacheca personale';
+      if (!autoWorkspace && Number(personalCards.n) > 0) continue;
+      const legacy = db
+        .prepare(
+          `SELECT p.id, p.created_at FROM projects p
+           WHERE p.owner_id = ? AND p.is_personal = 0
+             AND (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) = 1
+             AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = p.owner_id)
+             AND EXISTS (SELECT 1 FROM project_boards b WHERE b.project_id = p.id)
+           ORDER BY p.updated_at DESC, p.created_at DESC LIMIT 1`,
+        )
+        .get(user.id) as { id: string; created_at: number } | undefined;
+      if (!legacy) continue;
+      if (!autoWorkspace) {
+        const legacyCards = db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM board_cards c
+             JOIN board_columns col ON col.id = c.column_id WHERE col.project_id = ?`,
+          )
+          .get(legacy.id) as { n: number };
+        // Do not replace an adopted workspace with another empty project.
+        if (Number(legacyCards.n) === 0) continue;
+      }
+      withTransaction(db, () => {
+        mergePersonalIntoLegacy(db, legacy.id, personal.id);
+        db.prepare('UPDATE projects SET is_personal = 1 WHERE id = ?').run(legacy.id);
+      });
+    }
+    setMeta(db, 'schema_version', '11');
   }
   return db;
 }
