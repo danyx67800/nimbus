@@ -24,9 +24,9 @@ import { registerSecurity } from './security.js';
 
 const FALLBACK_HTML = `<!doctype html>
 <html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nimbus</title><link rel="stylesheet" href="/assets/styles.css"></head>
+<title>Nimbus</title><link rel="stylesheet" href="/assets/styles.css?v=__APP_VERSION__"></head>
 <body><main><h1>Nimbus</h1><p>Interfaccia non compilata. Esegui <code>npm run build:web</code>.</p></main>
-<script type="module" src="/assets/app.js"></script></body></html>`;
+<script type="module" src="/assets/app.js?v=__APP_VERSION__"></script></body></html>`;
 
 function webRoot(): string {
   return process.env.NIMBUS_WEB_ROOT ?? path.resolve(process.cwd(), 'dist/web');

@@ -603,6 +603,68 @@ export function openDatabase(config: Config): Db {
     }
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS projects_personal_owner ON projects(owner_id) WHERE is_personal = 1');
     setMeta(db, 'schema_version', '9');
+    version = 9;
+  }
+  if (version < 10) {
+    // Upgrading from 1.4 turned the old "Bacheca" container into a regular project,
+    // while 1.5 also created an empty personal workspace. Adopt the historical
+    // container back as the personal workspace and merge anything created in 1.5.
+    if (!hasColumn(db, 'projects', 'is_personal')) {
+      db.exec('ALTER TABLE projects ADD COLUMN is_personal INTEGER NOT NULL DEFAULT 0');
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS projects_personal_owner ON projects(owner_id) WHERE is_personal = 1');
+    const users = db.prepare('SELECT id FROM users').all() as Array<{ id: string }>;
+    for (const user of users) {
+      const legacy = db
+        .prepare(
+          `SELECT p.id, p.created_at FROM projects p
+           WHERE p.owner_id = ? AND p.is_personal = 0
+             AND lower(trim(p.name)) = 'bacheca' AND trim(p.description) = ''
+             AND (SELECT COUNT(*) FROM project_members m WHERE m.project_id = p.id) = 1
+             AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = p.owner_id)
+             AND EXISTS (SELECT 1 FROM project_boards b WHERE b.project_id = p.id)
+           ORDER BY p.created_at ASC LIMIT 1`,
+        )
+        .get(user.id) as { id: string; created_at: number } | undefined;
+      if (!legacy) continue;
+      const personal = db
+        .prepare('SELECT id, created_at FROM projects WHERE owner_id = ? AND is_personal = 1')
+        .get(user.id) as { id: string; created_at: number } | undefined;
+      // Only adopt workspaces that predate the personal one created by 1.5.
+      if (personal && Number(personal.created_at) <= Number(legacy.created_at)) continue;
+      withTransaction(db, () => {
+        if (personal) {
+          const boards = db
+            .prepare('SELECT COUNT(*) AS n FROM project_boards WHERE project_id = ?')
+            .get(personal.id) as { n: number };
+          const cards = db
+            .prepare(
+              `SELECT COUNT(*) AS n FROM board_cards c
+               JOIN board_columns col ON col.id = c.column_id WHERE col.project_id = ?`,
+            )
+            .get(personal.id) as { n: number };
+          if (Number(boards.n) <= 1 && Number(cards.n) === 0) {
+            // The auto-created personal workspace is still empty: drop it.
+            db.prepare('DELETE FROM projects WHERE id = ?').run(personal.id);
+          } else {
+            const position = db
+              .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM project_boards WHERE project_id = ?')
+              .get(legacy.id) as { next: number };
+            db.prepare('UPDATE project_boards SET project_id = ?, position = position + ? WHERE project_id = ?').run(
+              legacy.id,
+              Number(position.next),
+              personal.id,
+            );
+            db.prepare('UPDATE board_columns SET project_id = ? WHERE project_id = ?').run(legacy.id, personal.id);
+            db.prepare('UPDATE board_labels SET project_id = ? WHERE project_id = ?').run(legacy.id, personal.id);
+            db.prepare('UPDATE project_notes SET project_id = ? WHERE project_id = ?').run(legacy.id, personal.id);
+            db.prepare('DELETE FROM projects WHERE id = ?').run(personal.id);
+          }
+        }
+        db.prepare('UPDATE projects SET is_personal = 1 WHERE id = ?').run(legacy.id);
+      });
+    }
+    setMeta(db, 'schema_version', '10');
   }
   return db;
 }

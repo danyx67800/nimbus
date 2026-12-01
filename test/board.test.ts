@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
-import { getMeta, openDatabase } from '../src/db.js';
+import { getMeta, openDatabase, setMeta } from '../src/db.js';
 import { type Client, createRuntime, createUser, makeAdmin, type TestRuntime } from './helpers.js';
 
 interface Project {
@@ -284,8 +284,8 @@ describe('shared projects, rich cards and project chat', () => {
   });
 });
 
-describe('schema v5 to v9 migration', () => {
-  it('assigns existing board columns to a default project and board, keeping their cards', () => {
+describe('schema v5 to v10 migration', () => {
+  it('assigns existing board columns to the personal Bacheca, keeping their cards', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
     const dbPath = path.join(dir, 'old.db');
     const old = new DatabaseSync(dbPath);
@@ -321,13 +321,15 @@ describe('schema v5 to v9 migration', () => {
     old.close();
 
     const migrated = openDatabase({ dbPath } as never);
-    assert.equal(getMeta(migrated, 'schema_version'), '9');
-    const project = migrated.prepare("SELECT id, name FROM projects WHERE owner_id = 'u1'").get() as {
+    assert.equal(getMeta(migrated, 'schema_version'), '10');
+    const project = migrated.prepare("SELECT id, name, is_personal FROM projects WHERE owner_id = 'u1'").get() as {
       id: string;
       name: string;
+      is_personal: number;
     };
     assert.ok(project.id);
     assert.equal(project.name, 'Bacheca');
+    assert.equal(project.is_personal, 1);
     const column = migrated
       .prepare("SELECT project_id, board_id, created_by FROM board_columns WHERE id = 'c1'")
       .get() as {
@@ -352,6 +354,92 @@ describe('schema v5 to v9 migration', () => {
       .prepare("SELECT role FROM project_members WHERE project_id = ? AND user_id = 'u1'")
       .get(project.id) as { role: string };
     assert.equal(member.role, 'owner');
+    migrated.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('merges the empty personal workspace created by 1.5 into the historical Bacheca', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
+    const dbPath = path.join(dir, 'old.db');
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE users (id TEXT PRIMARY KEY);
+      CREATE TABLE board_columns (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE board_cards (
+        id TEXT PRIMARY KEY,
+        column_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo',
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO meta (key, value) VALUES ('schema_version', '5');
+      INSERT INTO users (id) VALUES ('u1');
+      INSERT INTO board_columns (id, owner_id, title, position, created_at, updated_at)
+        VALUES ('c1', 'u1', 'Da fare', 0, 1, 1);
+    `);
+    old.close();
+
+    const upgraded = openDatabase({ dbPath } as never);
+    const legacy = upgraded.prepare("SELECT id, created_at FROM projects WHERE owner_id = 'u1'").get() as {
+      id: string;
+      created_at: number;
+    };
+    // Simulate a 1.5.0 database: the historical project is regular again and an
+    // empty personal workspace was created later while opening the Bacheca.
+    setMeta(upgraded, 'schema_version', '9');
+    upgraded.prepare('UPDATE projects SET is_personal = 0 WHERE id = ?').run(legacy.id);
+    upgraded
+      .prepare(
+        "INSERT INTO projects (id, owner_id, name, description, is_personal, created_at, updated_at) VALUES ('p1', 'u1', 'Bacheca personale', '', 1, ?, ?)",
+      )
+      .run(legacy.created_at + 1, legacy.created_at + 1);
+    upgraded
+      .prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES ('p1', 'u1', 'owner', ?)")
+      .run(legacy.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO project_boards (id, project_id, name, description, position, created_at, updated_at) VALUES ('b-p', 'p1', 'Bacheca', '', 0, ?, ?)",
+      )
+      .run(legacy.created_at + 1, legacy.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO board_columns (id, owner_id, project_id, board_id, title, position, created_at, updated_at) VALUES ('col-p', 'u1', 'p1', 'b-p', 'Da fare', 0, ?, ?)",
+      )
+      .run(legacy.created_at + 1, legacy.created_at + 1);
+    upgraded
+      .prepare(
+        "INSERT INTO board_cards (id, column_id, owner_id, title, position, created_at, updated_at) VALUES ('card-p', 'col-p', 'u1', 'Scheda recente', 0, ?, ?)",
+      )
+      .run(legacy.created_at + 1, legacy.created_at + 1);
+    upgraded.close();
+
+    const migrated = openDatabase({ dbPath } as never);
+    assert.equal(getMeta(migrated, 'schema_version'), '10');
+    const project = migrated.prepare('SELECT id, is_personal FROM projects WHERE id = ?').get(legacy.id) as {
+      id: string;
+      is_personal: number;
+    };
+    assert.equal(project.is_personal, 1);
+    assert.equal((migrated.prepare("SELECT COUNT(*) AS n FROM projects WHERE id = 'p1'").get() as { n: number }).n, 0);
+    const boards = migrated
+      .prepare('SELECT id, project_id FROM project_boards WHERE project_id = ? ORDER BY position')
+      .all(legacy.id) as Array<{ id: string; project_id: string }>;
+    assert.equal(boards.length, 2);
+    assert.equal(boards[1]?.id, 'b-p');
+    const card = migrated.prepare("SELECT title FROM board_cards WHERE id = 'card-p'").get() as { title: string };
+    assert.equal(card.title, 'Scheda recente');
     migrated.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });

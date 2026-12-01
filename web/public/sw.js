@@ -1,4 +1,4 @@
-const CACHE = 'nimbus-shell-v2';
+const CACHE = 'nimbus-shell-v3';
 const SHELL = ['/', '/assets/app.js', '/assets/styles.css', '/offline.html', '/icon.svg', '/manifest.webmanifest'];
 
 function offlineResponse() {
