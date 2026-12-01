@@ -9,8 +9,8 @@ import { enforceRate, parseBody } from '../http/helpers.js';
 import { cspFor, csrfForSession, formActionSourcesFor, requestPublicOrigin, requireAuth } from '../http/security.js';
 import { escapeHtml, newId, nowMs, sanitizePlainText } from '../util.js';
 
-const SCOPES = ['board'];
-const DEFAULT_SCOPE = 'board';
+const SCOPES = ['board', 'files'];
+const DEFAULT_SCOPE = 'board files';
 const ACCESS_TTL_MS = 60 * 60_000;
 const REFRESH_TTL_MS = 90 * 24 * 60 * 60_000;
 const CODE_TTL_MS = 5 * 60_000;
@@ -283,9 +283,9 @@ function authorizePage(
     nonce,
     `${head('Richiesta di accesso MCP')}
 <h1>Autorizzare «${escapeHtml(client.name)}»?</h1>
-<p class="muted">Questa app potrà leggere e modificare la bacheca di Nimbus per tuo conto. Le azioni restano limitate ai progetti a cui hai accesso.</p>
+<p class="muted">Questa app potrà leggere e modificare i progetti e i file personali di Nimbus per tuo conto. Le azioni restano limitate ai progetti a cui hai accesso e ai tuoi file.</p>
 <div class="account"><span class="dot"></span><div><strong>${escapeHtml(user.display_name)}</strong><div class="muted">@${escapeHtml(user.username)}</div></div></div>
-<ul><li>Leggere bacheche, schede, attività e commenti</li><li>Creare e modificare schede, colonne ed etichette</li><li>Aggiungere commenti e assegnare membri</li></ul>
+<ul><li>Leggere bacheche, schede, attività, note e commenti</li><li>Creare e modificare schede, colonne, note ed etichette</li><li>Leggere, creare, rinominare e ripristinare i tuoi file personali</li><li>Aggiungere commenti, allegati e assegnare membri</li></ul>
 <form method="post" action="/oauth/authorize/decision">${hidden}
 <button class="primary" name="decision" value="allow" type="submit">Autorizza</button>
 <button class="secondary" name="decision" value="deny" type="submit">Annulla</button>
@@ -340,7 +340,7 @@ export function registerMcpAuthRoutes(app: FastifyInstance, ctx: AppContext): vo
     const origin = originOf(req);
     return {
       resource: `${origin}/mcp`,
-      resource_name: 'Nimbus Bacheca',
+      resource_name: 'Nimbus',
       authorization_servers: [origin],
       scopes_supported: SCOPES,
       bearer_methods_supported: ['header'],

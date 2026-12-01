@@ -34,27 +34,36 @@ import { requireAuth } from '../http/security.js';
 import { blobPath, removeBlobIfExists } from '../storage.js';
 import { assertUuid, newId, nowMs, sanitizeFileName } from '../util.js';
 
+interface FileScope {
+  ownerId: string;
+  projectId: string | null;
+}
+
+function scopeOf(file: FileRow): FileScope {
+  return { ownerId: file.owner_id, projectId: file.project_id };
+}
+
 function nameTaken(
   db: AppContext['db'],
-  ownerId: string,
+  scope: FileScope,
   parentId: string | null,
   name: string,
   excludeId?: string,
 ): boolean {
   const row = db
     .prepare(
-      `SELECT id FROM files WHERE owner_id = ? AND IFNULL(parent_id, '') = ? AND name = ? COLLATE NOCASE
+      `SELECT id FROM files WHERE IFNULL(project_id, '') = ? AND IFNULL(parent_id, '') = ? AND name = ? COLLATE NOCASE
        AND deleted_at IS NULL AND (? IS NULL OR id != ?)`,
     )
-    .get(ownerId, parentId ?? '', name, excludeId ?? null, excludeId ?? null);
+    .get(scope.projectId ?? scope.ownerId, parentId ?? '', name, excludeId ?? null, excludeId ?? null);
   return Boolean(row);
 }
 
-function uniqueName(db: AppContext['db'], ownerId: string, parentId: string | null, desired: string): string {
+function uniqueName(db: AppContext['db'], scope: FileScope, parentId: string | null, desired: string): string {
   const base = sanitizeFileName(desired).slice(0, 160);
   let candidate = base;
   let counter = 2;
-  while (nameTaken(db, ownerId, parentId, candidate)) {
+  while (nameTaken(db, scope, parentId, candidate)) {
     candidate = `${base.slice(0, 150)} (${counter})`;
     counter += 1;
   }
@@ -63,6 +72,19 @@ function uniqueName(db: AppContext['db'], ownerId: string, parentId: string | nu
 
 function strictOwner(file: FileRow, userId: string): void {
   if (file.owner_id !== userId) throw forbidden('Solo il proprietario può eseguire questa operazione');
+}
+
+function requireManageFile(db: AppContext['db'], id: string, userId: string): FileRow {
+  const existing = getFile(db, id);
+  if (!existing) throw notFound('File non trovato');
+  const { file } = requireFile(db, id, userId, existing.project_id ? 'write' : 'owner');
+  if (!file.project_id) strictOwner(file, userId);
+  return file;
+}
+
+function requireProjectFileOwner(db: AppContext['db'], file: FileRow, userId: string): void {
+  if (!file.project_id) return;
+  requireFile(db, file.id, userId, 'owner');
 }
 
 function activeFile(db: AppContext['db'], id: string, userId: string): FileRow {
@@ -97,7 +119,8 @@ function trashTopLevel(db: AppContext['db'], user: { id: string }): FileRow[] {
   return db
     .prepare(
       `SELECT f.* FROM files f LEFT JOIN files p ON p.id = f.parent_id
-       WHERE f.owner_id = ? AND f.deleted_at IS NOT NULL AND (f.parent_id IS NULL OR p.deleted_at IS NULL)
+       WHERE f.owner_id = ? AND f.project_id IS NULL AND f.deleted_at IS NOT NULL
+         AND (f.parent_id IS NULL OR p.deleted_at IS NULL)
        ORDER BY f.deleted_at DESC LIMIT 500`,
     )
     .all(user.id) as unknown as FileRow[];
@@ -108,8 +131,8 @@ function reactivateDescendants(db: AppContext['db'], file: FileRow): void {
   const rows = descendantFiles(db, file.id);
   for (const row of rows) {
     if (row.id === file.id) continue;
-    if (nameTaken(db, row.owner_id, row.parent_id, row.name, row.id)) {
-      const restoredName = uniqueName(db, row.owner_id, row.parent_id, row.name);
+    if (nameTaken(db, scopeOf(row), row.parent_id, row.name, row.id)) {
+      const restoredName = uniqueName(db, scopeOf(row), row.parent_id, row.name);
       db.prepare('UPDATE files SET deleted_at = NULL, name = ?, updated_at = ? WHERE id = ?').run(
         restoredName,
         now,
@@ -131,7 +154,12 @@ async function copyTree(
   if (options.depth > 32) throw badRequest('Struttura troppo profonda');
   if (source.kind === 'folder') {
     const folderId = newId();
-    const name = uniqueName(ctx.db, user.id, targetParentId, `${source.name}${options.nameSuffix}`);
+    const name = uniqueName(
+      ctx.db,
+      { ownerId: user.id, projectId: null },
+      targetParentId,
+      `${source.name}${options.nameSuffix}`,
+    );
     ctx.db
       .prepare(
         `INSERT INTO files (id, owner_id, parent_id, name, kind, size, mime, version, created_at, updated_at)
@@ -179,7 +207,12 @@ async function copyTree(
     await removeBlobIfExists(destination);
     throw error;
   }
-  const name = uniqueName(ctx.db, user.id, targetParentId, `${source.name}${options.nameSuffix}`);
+  const name = uniqueName(
+    ctx.db,
+    { ownerId: user.id, projectId: null },
+    targetParentId,
+    `${source.name}${options.nameSuffix}`,
+  );
   try {
     withTransaction(ctx.db, () => {
       const current = ctx.db.prepare('SELECT used_bytes, quota_bytes FROM users WHERE id = ?').get(user.id) as {
@@ -234,7 +267,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     if (view === 'favorites') {
       const rows = db
         .prepare(
-          'SELECT * FROM files WHERE owner_id = ? AND favorite = 1 AND deleted_at IS NULL ORDER BY kind DESC, name COLLATE NOCASE',
+          'SELECT * FROM files WHERE owner_id = ? AND project_id IS NULL AND favorite = 1 AND deleted_at IS NULL ORDER BY kind DESC, name COLLATE NOCASE',
         )
         .all(user.id) as unknown as FileRow[];
       return { items: rows.map((file) => fileJson(db, file, user.id)), breadcrumb: [] };
@@ -244,7 +277,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
         .prepare(
           `SELECT f.*, s.permission AS share_permission, u.display_name AS owner_name
            FROM file_shares s JOIN files f ON f.id = s.file_id JOIN users u ON u.id = f.owner_id
-           WHERE s.user_id = ? AND f.deleted_at IS NULL
+           WHERE s.user_id = ? AND f.deleted_at IS NULL AND f.project_id IS NULL
            ORDER BY f.kind DESC, f.name COLLATE NOCASE LIMIT 500`,
         )
         .all(user.id) as unknown as Array<FileRow & { share_permission: string; owner_name: string }>;
@@ -263,7 +296,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
         .replace(/[\\%_]/g, (char) => `\\${char}`);
       const rows = db
         .prepare(
-          `SELECT * FROM files WHERE owner_id = ? AND deleted_at IS NULL AND name LIKE ? ESCAPE '\\'
+          `SELECT * FROM files WHERE owner_id = ? AND project_id IS NULL AND deleted_at IS NULL AND name LIKE ? ESCAPE '\\'
            ORDER BY kind DESC, name COLLATE NOCASE LIMIT 300`,
         )
         .all(user.id, `%${term}%`) as unknown as FileRow[];
@@ -274,7 +307,8 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     if (query.parent) {
       parentId = assertUuid(query.parent, 'parent');
       const parent = getFile(db, parentId);
-      if (!parent || parent.kind !== 'folder' || parent.deleted_at !== null) throw notFound('Cartella non trovata');
+      if (parent?.kind !== 'folder' || parent.deleted_at !== null || parent.project_id)
+        throw notFound('Cartella non trovata');
       if (!getPermission(db, parent, user.id)) throw notFound('Cartella non trovata');
     }
     const rows = parentId
@@ -285,7 +319,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
           .all(parentId) as unknown as FileRow[])
       : (db
           .prepare(
-            'SELECT * FROM files WHERE owner_id = ? AND parent_id IS NULL AND deleted_at IS NULL ORDER BY kind DESC, name COLLATE NOCASE LIMIT 1000',
+            'SELECT * FROM files WHERE owner_id = ? AND project_id IS NULL AND parent_id IS NULL AND deleted_at IS NULL ORDER BY kind DESC, name COLLATE NOCASE LIMIT 1000',
           )
           .all(user.id) as unknown as FileRow[]);
     return {
@@ -303,9 +337,13 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
       req.body,
     );
     const parentId = body.parentId ?? null;
-    if (parentId) requireFolderWrite(db, parentId, user.id);
+    if (parentId) {
+      const parent = requireFolderWrite(db, parentId, user.id);
+      if (parent?.project_id) throw forbidden('Usa lo spazio del progetto per i file condivisi');
+    }
     const name = sanitizeFileName(body.name);
-    if (nameTaken(db, user.id, parentId, name)) throw conflict('Esiste già un elemento con questo nome', 'name_taken');
+    if (nameTaken(db, { ownerId: user.id, projectId: null }, parentId, name))
+      throw conflict('Esiste già un elemento con questo nome', 'name_taken');
     const id = newId();
     db.prepare(
       `INSERT INTO files (id, owner_id, parent_id, name, kind, size, mime, version, created_at, updated_at)
@@ -343,8 +381,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.patch('/api/files/:id', async (req) => {
     const { user } = requireAuth(req);
     const id = assertUuid((req.params as { id?: string }).id, 'file');
-    const { file } = requireFile(db, id, user.id, 'owner');
-    strictOwner(file, user.id);
+    const file = requireManageFile(db, id, user.id);
     if (file.deleted_at !== null) throw badRequest('Ripristina l’elemento prima di modificarlo');
     const body = parseBody(
       z.object({
@@ -357,17 +394,21 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     const now = nowMs();
     if (body.name !== undefined) {
       const name = sanitizeFileName(body.name);
-      if (nameTaken(db, user.id, file.parent_id, name, file.id))
+      if (nameTaken(db, scopeOf(file), file.parent_id, name, file.id))
         throw conflict('Esiste già un elemento con questo nome', 'name_taken');
       db.prepare('UPDATE files SET name = ?, updated_at = ? WHERE id = ?').run(name, now, id);
     }
     if (body.parentId !== undefined) {
+      if (file.project_id && body.parentId === null)
+        throw forbidden('Sposta il file all’interno dello spazio del progetto');
       if (file.kind === 'folder') assertNotIntoItself(db, file.id, body.parentId ?? '');
       if (body.parentId) {
         const parent = requireFolderWrite(db, body.parentId, user.id);
         if (!parent) throw notFound('Cartella non trovata');
+        if ((parent.project_id ?? null) !== file.project_id)
+          throw forbidden('Non puoi spostare un file tra spazi diversi');
       }
-      if (nameTaken(db, user.id, body.parentId, file.name, file.id))
+      if (nameTaken(db, scopeOf(file), body.parentId, file.name, file.id))
         throw conflict('Esiste già un elemento con questo nome', 'name_taken');
       db.prepare('UPDATE files SET parent_id = ?, updated_at = ? WHERE id = ?').run(body.parentId, now, id);
     }
@@ -383,9 +424,13 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     const { user } = requireAuth(req);
     const id = assertUuid((req.params as { id?: string }).id, 'file');
     const file = activeFile(db, id, user.id);
+    if (file.project_id) throw forbidden('I file dei progetti si gestiscono dallo spazio condiviso del progetto');
     const body = parseBody(z.object({ parentId: z.string().uuid().nullable().optional() }), req.body);
     const parentId = body.parentId ?? null;
-    if (parentId) requireFolderWrite(db, parentId, user.id);
+    if (parentId) {
+      const parent = requireFolderWrite(db, parentId, user.id);
+      if (parent?.project_id) throw forbidden('Usa lo spazio del progetto per i file condivisi');
+    }
     const copy = await copyTree(ctx, user, file, parentId, { nameSuffix: ' (copia)', depth: 0 });
     return { item: fileJson(db, copy, user.id) };
   });
@@ -393,15 +438,53 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.delete('/api/files/:id', async (req) => {
     const { user } = requireAuth(req);
     const id = assertUuid((req.params as { id?: string }).id, 'file');
-    const { file } = requireFile(db, id, user.id, 'owner');
-    strictOwner(file, user.id);
-    if (file.deleted_at !== null) throw badRequest('Elemento già nel cestino');
-    const now = nowMs();
-    const rows = descendantFiles(db, file.id);
-    withTransaction(db, () => {
-      db.prepare('UPDATE files SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, file.id);
+    const file = getFile(db, id);
+    if (!file) throw notFound('File non trovato');
+    if (file.project_id) {
+      requireProjectFileOwner(db, file, user.id);
+      const rows = descendantFiles(db, file.id);
+      let reclaimed = 0;
       for (const row of rows) {
-        if (row.id !== file.id)
+        const versions = db
+          .prepare('SELECT storage_path, size FROM file_versions WHERE file_id = ?')
+          .all(row.id) as Array<{ storage_path: string; size: number }>;
+        for (const version of versions) {
+          await removeBlobIfExists(version.storage_path);
+          reclaimed += Number(version.size);
+        }
+        if (row.kind === 'file') {
+          if (row.storage_path) await removeBlobIfExists(row.storage_path);
+          reclaimed += Number(row.size);
+        }
+      }
+      withTransaction(db, () => {
+        db.prepare('DELETE FROM files WHERE id = ?').run(file.id);
+        db.prepare('UPDATE projects SET used_bytes = MAX(0, used_bytes - ?), updated_at = ? WHERE id = ?').run(
+          reclaimed,
+          nowMs(),
+          file.project_id,
+        );
+      });
+      audit(db, {
+        actorId: user.id,
+        action: 'file.deleted',
+        targetType: 'file',
+        targetId: file.id,
+        ip: clientIp(req),
+        userAgent: requestUserAgent(req),
+        meta: { name: file.name, kind: file.kind, projectId: file.project_id },
+      });
+      return { ok: true };
+    }
+    const { file: owned } = requireFile(db, id, user.id, 'owner');
+    strictOwner(owned, user.id);
+    if (owned.deleted_at !== null) throw badRequest('Elemento già nel cestino');
+    const now = nowMs();
+    const rows = descendantFiles(db, owned.id);
+    withTransaction(db, () => {
+      db.prepare('UPDATE files SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, owned.id);
+      for (const row of rows) {
+        if (row.id !== owned.id)
           db.prepare('UPDATE files SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, row.id);
       }
     });
@@ -409,10 +492,10 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
       actorId: user.id,
       action: 'file.deleted',
       targetType: 'file',
-      targetId: file.id,
+      targetId: owned.id,
       ip: clientIp(req),
       userAgent: requestUserAgent(req),
-      meta: { name: file.name, kind: file.kind },
+      meta: { name: owned.name, kind: owned.kind },
     });
     return { ok: true };
   });
@@ -421,6 +504,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     const { user } = requireAuth(req);
     const id = assertUuid((req.params as { id?: string }).id, 'file');
     const { file } = requireFile(db, id, user.id, 'owner');
+    if (file.project_id) throw badRequest('I file dei progetti non passano dal cestino personale');
     strictOwner(file, user.id);
     if (file.deleted_at === null) throw badRequest('Elemento non nel cestino');
     withTransaction(db, () => {
@@ -428,8 +512,8 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
       const parentPermission = parent && parent.deleted_at === null ? getPermission(db, parent, user.id) : null;
       const destinationParent =
         parentPermission === 'owner' || parentPermission === 'write' ? (parent?.id ?? null) : null;
-      const rootName = nameTaken(db, user.id, destinationParent, file.name, file.id)
-        ? uniqueName(db, user.id, destinationParent, file.name)
+      const rootName = nameTaken(db, { ownerId: user.id, projectId: null }, destinationParent, file.name, file.id)
+        ? uniqueName(db, { ownerId: user.id, projectId: null }, destinationParent, file.name)
         : file.name;
       db.prepare('UPDATE files SET parent_id = ?, name = ?, deleted_at = NULL, updated_at = ? WHERE id = ?').run(
         destinationParent,
@@ -454,6 +538,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     const { user } = requireAuth(req);
     const id = assertUuid((req.params as { id?: string }).id, 'file');
     const { file } = requireFile(db, id, user.id, 'owner');
+    if (file.project_id) throw badRequest('I file dei progetti si eliminano dallo spazio condiviso');
     strictOwner(file, user.id);
     if (file.deleted_at === null) throw badRequest('Sposta prima l’elemento nel cestino');
     const rows = descendantFiles(db, file.id);
@@ -543,6 +628,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     const id = assertUuid((req.params as { id?: string }).id, 'file');
     const versionParam = Number.parseInt((req.params as { version?: string }).version ?? '', 10);
     const { file } = requireFile(db, id, user.id, 'owner');
+    if (file.project_id) throw badRequest('I file dei progetti si aggiornano dallo spazio condiviso');
     strictOwner(file, user.id);
     if (file.kind !== 'file') throw badRequest('Non è un file');
     const version = getVersion(db, file.id, versionParam);
@@ -630,6 +716,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
       z.object({
         name: z.string().min(1).max(200),
         parentId: z.string().uuid().nullable().optional(),
+        projectId: z.string().uuid().nullable().optional(),
         size: z.number().int().min(0).max(config.maxUploadBytes),
         sha256: z
           .string()
@@ -638,7 +725,12 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
       }),
       req.body,
     );
-    return uploads.create(user, { name: body.name, parentId: body.parentId ?? null, size: body.size });
+    return uploads.create(user, {
+      name: body.name,
+      parentId: body.parentId ?? null,
+      projectId: body.projectId ?? null,
+      size: body.size,
+    });
   });
 
   app.post('/api/files/:id/versions/upload', async (req) => {
@@ -646,10 +738,17 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     enforceRate(ctx.limiter, `upload-version:${user.id}`, 60, 10 * 60_000);
     const id = assertUuid((req.params as { id?: string }).id, 'file');
     const file = activeFile(db, id, user.id);
-    strictOwner(file, user.id);
+    if (file.project_id) requireFile(db, file.id, user.id, 'write');
+    else strictOwner(file, user.id);
     if (file.kind !== 'file') throw badRequest('Non è un file');
     const body = parseBody(z.object({ size: z.number().int().min(0).max(config.maxUploadBytes) }), req.body);
-    return uploads.create(user, { name: file.name, parentId: file.parent_id, size: body.size, versionOf: file.id });
+    return uploads.create(user, {
+      name: file.name,
+      parentId: file.parent_id,
+      projectId: file.project_id,
+      size: body.size,
+      versionOf: file.id,
+    });
   });
 
   app.get('/api/uploads/:id', async (req) => {

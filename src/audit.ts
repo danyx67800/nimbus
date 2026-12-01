@@ -22,6 +22,7 @@ export type AuditAction =
   | 'file.purged'
   | 'file.restored'
   | 'file.version_restored'
+  | 'project_note.created'
   | 'share.created'
   | 'share.revoked'
   | 'public_link.created'

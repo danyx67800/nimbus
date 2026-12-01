@@ -134,11 +134,12 @@ export class Client {
     name: string,
     content: Buffer,
     parentId: string | null = null,
+    projectId: string | null = null,
   ): Promise<ApiResponse<{ item?: { id: string; name: string; size: number } }>> {
     const checksum = crypto.createHash('sha256').update(content).digest('hex');
     const created = await this.request<{ uploadId: string; chunkSize: number }>('/api/uploads', {
       method: 'POST',
-      body: { name, parentId, size: content.length, sha256: checksum },
+      body: { name, parentId, projectId, size: content.length, sha256: checksum },
       csrf: true,
     });
     if (created.status !== 200) return created as ApiResponse<{ item?: { id: string; name: string; size: number } }>;

@@ -14,6 +14,7 @@ import { registerBoardRoutes } from '../routes/board.js';
 import { registerCallRoutes } from '../routes/calls.js';
 import { registerChatRoutes } from '../routes/chat.js';
 import { registerFileRoutes } from '../routes/files.js';
+import { registerProjectRoutes } from '../routes/projects.js';
 import { registerPublicRoutes } from '../routes/public.js';
 import { registerPushRoutes } from '../routes/push.js';
 import { registerQuickShareRoutes } from '../routes/quickshare.js';
@@ -103,6 +104,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   registerMcpRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
   registerBoardRoutes(app, ctx);
+  registerProjectRoutes(app, ctx);
   registerFileRoutes(app, ctx);
   registerChatRoutes(app, ctx);
   registerSearchRoutes(app, ctx);

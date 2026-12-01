@@ -5,7 +5,7 @@ import { forbidden, unauthorized } from '../errors.js';
 import { requestPublicOrigin, requireAuth } from '../http/security.js';
 import { newId, nowMs, sanitizePlainText } from '../util.js';
 import { type McpTokenAuth, resolveMcpToken, resolvePersonalToken } from './oauth.js';
-import { boardTools, executeBoardTool } from './tools.js';
+import { allMcpTools, availableMcpTools, executeMcpTool } from './registry.js';
 
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const LATEST_PROTOCOL = PROTOCOL_VERSIONS[0] ?? '2025-06-18';
@@ -74,8 +74,9 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: AppContext): void {
           }),
         );
     }
-    if (!auth.scope.split(/\s+/).includes('board')) {
-      return rpcError(reply, 403, null, -32003, 'Il token non ha il permesso bacheca');
+    const scopes = new Set(auth.scope.split(/\s+/).filter(Boolean));
+    if (!scopes.has('board') && !scopes.has('files')) {
+      return rpcError(reply, 403, null, -32003, 'Il token non ha i permessi bacheca o file');
     }
     const message = req.body as RpcRequest | null;
     if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.method !== 'string') {
@@ -94,22 +95,22 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: AppContext): void {
         return rpcResult(reply, id, {
           protocolVersion: PROTOCOL_VERSIONS.includes(requested) ? requested : LATEST_PROTOCOL,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'nimbus-board', title: 'Nimbus Bacheca', version: ctx.config.appVersion },
+          serverInfo: { name: 'nimbus', title: 'Nimbus', version: ctx.config.appVersion },
           instructions:
-            'Strumenti per la bacheca Kanban di Nimbus: leggi progetti, colonne, schede, attività e commenti e gestiscili per conto dell’utente autenticato. Usa board_list_projects o board_get per scoprire ID e stato, poi crea, aggiorna o sposta schede. Le azioni sono limitate ai progetti accessibili dall’utente; le eliminazioni sono definitive.',
+            'Strumenti per Nimbus: progetti e bacheche Kanban (schede, attività, commenti, note, allegati) e file personali dell’utente. Usa board_list_projects e board_list_boards per scoprire ID e stato, poi crea, aggiorna o sposta contenuti. Usa files_list e files_read per esplorare e leggere i file personali, e files_write, files_update, files_delete o files_restore per gestirli. Le azioni sono limitate ai progetti accessibili e ai file dell’utente autenticato; le eliminazioni delle schede sono definitive.',
         });
       }
       case 'ping':
         return rpcResult(reply, id, {});
       case 'tools/list':
         return rpcResult(reply, id, {
-          tools: boardTools.map(({ run: _run, ...tool }) => tool),
+          tools: availableMcpTools(auth.scope).map(({ run: _run, scope: _scope, ...tool }) => tool),
         });
       case 'tools/call': {
         const name = typeof params.name === 'string' ? params.name : '';
         if (!name) return rpcError(reply, 400, id, -32602, 'Nome dello strumento mancante');
         try {
-          const output = executeBoardTool(ctx, auth.user, name, parseArgs(params));
+          const output = await executeMcpTool(ctx, auth.user, auth.scope, name, parseArgs(params));
           return rpcResult(reply, id, {
             content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],
             structuredContent: output,
@@ -256,8 +257,8 @@ export function registerMcpRoutes(app: FastifyInstance, ctx: AppContext): void {
     return {
       endpoint: `${originOf(req)}/mcp`,
       authorizationServer: originOf(req),
-      scopes: ['board'],
-      tools: boardTools.map((tool) => ({ name: tool.name, title: tool.title })),
+      scopes: ['board', 'files'],
+      tools: allMcpTools.map((tool) => ({ name: tool.name, title: tool.title })),
     };
   });
 }

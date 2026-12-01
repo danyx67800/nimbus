@@ -26,7 +26,12 @@ interface Card {
   commentCount: number;
   attachmentCount: number;
   comments?: Array<{ id: string; body: string; author: { id: string } }>;
-  attachments?: Array<{ id: string; fileId: string; isImage: boolean }>;
+  attachments?: Array<{
+    id: string;
+    fileId: string;
+    isImage: boolean;
+    creator?: { id: string; displayName: string } | null;
+  }>;
 }
 
 describe('shared projects, rich cards and project chat', () => {
@@ -167,12 +172,16 @@ describe('shared projects, rich cards and project chat', () => {
       Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex'),
     );
     assert.equal(photo.status, 200);
-    const attachment = await alice.request<{ attachment: { id: string; isImage: boolean } }>(
-      `/api/board/cards/${cardId}/attachments`,
-      { method: 'POST', body: { fileId: photo.body.item.id }, csrf: true },
-    );
+    const attachment = await alice.request<{
+      attachment: { id: string; isImage: boolean; creator: { displayName: string } };
+    }>(`/api/board/cards/${cardId}/attachments`, {
+      method: 'POST',
+      body: { fileId: photo.body.item.id },
+      csrf: true,
+    });
     assert.equal(attachment.status, 200);
     assert.equal(attachment.body.attachment.isImage, true);
+    assert.equal(attachment.body.attachment.creator.displayName, 'alice');
 
     const cover = await alice.request<{ card: Card }>(`/api/board/cards/${cardId}`, {
       method: 'PATCH',
@@ -198,6 +207,7 @@ describe('shared projects, rich cards and project chat', () => {
     assert.equal(detail.body.card.attachmentCount, 1);
     assert.equal(detail.body.card.comments?.[0]?.body, 'La foto mi piace!');
     assert.equal(detail.body.card.attachments?.[0]?.fileId, photo.body.item.id);
+    assert.equal(detail.body.card.attachments?.[0]?.creator?.displayName, 'alice');
 
     const search = await bob.request<{ board: Array<{ cardId: string; projectId: string }> }>(
       '/api/search?q=Foto%20del%20lancio',
@@ -219,8 +229,8 @@ describe('shared projects, rich cards and project chat', () => {
   });
 });
 
-describe('schema v5 to v6 migration', () => {
-  it('assigns existing board columns to a default project and keeps their cards', () => {
+describe('schema v5 to v8 migration', () => {
+  it('assigns existing board columns to a default project and board, keeping their cards', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nimbus-migration-'));
     const dbPath = path.join(dir, 'old.db');
     const old = new DatabaseSync(dbPath);
@@ -256,17 +266,31 @@ describe('schema v5 to v6 migration', () => {
     old.close();
 
     const migrated = openDatabase({ dbPath } as never);
-    assert.equal(getMeta(migrated, 'schema_version'), '6');
+    assert.equal(getMeta(migrated, 'schema_version'), '8');
     const project = migrated.prepare("SELECT id, name FROM projects WHERE owner_id = 'u1'").get() as {
       id: string;
       name: string;
     };
     assert.ok(project.id);
     assert.equal(project.name, 'Bacheca');
-    const column = migrated.prepare("SELECT project_id FROM board_columns WHERE id = 'c1'").get() as {
+    const column = migrated
+      .prepare("SELECT project_id, board_id, created_by FROM board_columns WHERE id = 'c1'")
+      .get() as {
       project_id: string;
+      board_id: string;
+      created_by: string;
     };
     assert.equal(column.project_id, project.id);
+    assert.equal(column.created_by, 'u1');
+    const board = migrated
+      .prepare('SELECT id, project_id, created_by FROM project_boards WHERE id = ?')
+      .get(column.board_id) as {
+      id: string;
+      project_id: string;
+      created_by: string;
+    };
+    assert.equal(board.project_id, project.id);
+    assert.equal(board.created_by, 'u1');
     const card = migrated.prepare("SELECT title FROM board_cards WHERE id = 'card1'").get() as { title: string };
     assert.equal(card.title, 'Scheda esistente');
     const member = migrated
@@ -275,5 +299,244 @@ describe('schema v5 to v6 migration', () => {
     assert.equal(member.role, 'owner');
     migrated.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+interface WorkspaceProject {
+  id: string;
+  name: string;
+  usedBytes: number;
+  quotaBytes: number;
+}
+
+interface WorkspaceBoard {
+  id: string;
+  name: string;
+  creator?: { id: string; displayName: string } | null;
+  columnCount?: number;
+  cardCount?: number;
+}
+
+interface WorkspaceDetail {
+  project: WorkspaceProject;
+  boards: WorkspaceBoard[];
+  members: Array<{ id: string }>;
+  stats: { boards: number; files: number; usedBytes: number; notes: number; cards: number };
+  recentNotes: Array<{ id: string; title: string; author: { id: string } }>;
+}
+
+interface WorkspaceBoardResponse {
+  board: { id: string; name: string };
+  boards: WorkspaceBoard[];
+  columns: Array<{ id: string; title: string; cards: Array<{ id: string; title: string }> }>;
+}
+
+interface WorkspaceNote {
+  id: string;
+  title: string;
+  body: string;
+  author: { id: string; displayName: string };
+}
+
+describe('project workspace: boards, activities, notes and shared storage', () => {
+  let context: TestRuntime;
+  let admin: Client;
+  let alice: Client;
+  let bob: Client;
+  let charlie: Client;
+
+  before(async () => {
+    context = await createRuntime();
+    admin = await makeAdmin(context.base);
+    alice = await createUser(admin, 'alice', 'RainbowUnicorn42!');
+    bob = await createUser(admin, 'bob', 'BlueMountain88!', 1);
+    charlie = await createUser(admin, 'charlie', 'GreenForest77!');
+  });
+
+  after(async () => {
+    await context.close();
+  });
+
+  async function newProject(name: string): Promise<string> {
+    const created = await alice.request<{ project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: { name },
+      csrf: true,
+    });
+    assert.equal(created.status, 200);
+    const projectId = created.body.project.id;
+    const bobId = context.runtime.ctx.db.prepare('SELECT id FROM users WHERE username = ?').get('bob') as {
+      id: string;
+    };
+    const added = await alice.request(`/api/projects/${projectId}/members`, {
+      method: 'POST',
+      body: { userId: bobId.id },
+      csrf: true,
+    });
+    assert.equal(added.status, 200);
+    return projectId;
+  }
+
+  it('creates a ready-to-use workspace with a board, columns and a starter note', async () => {
+    const projectId = await newProject('Workspace pronto');
+    const detail = await alice.request<WorkspaceDetail>(`/api/projects/${projectId}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.boards.length, 1);
+    assert.equal(detail.body.boards[0]?.creator?.displayName, 'alice');
+    assert.equal(detail.body.stats.boards, 1);
+    assert.equal(detail.body.recentNotes.length, 1);
+    assert.ok(detail.body.recentNotes[0]?.title);
+
+    const board = await bob.request<WorkspaceBoardResponse>(`/api/board?project=${projectId}`);
+    assert.equal(board.status, 200);
+    assert.equal(board.body.boards.length, 1);
+    assert.equal(board.body.columns.length, 3);
+    assert.equal(board.body.columns[0]?.title, 'Da fare');
+    assert.equal((await charlie.request(`/api/projects/${projectId}`)).status, 404);
+  });
+
+  it('keeps multiple boards independent inside the same project', async () => {
+    const projectId = await newProject('Due bacheche');
+    const first = await bob.request<WorkspaceBoardResponse>(`/api/board?project=${projectId}`);
+    assert.equal(first.status, 200);
+    const firstBoard = first.body.board.id;
+
+    const created = await bob.request<{ board: WorkspaceBoard }>(`/api/projects/${projectId}/boards`, {
+      method: 'POST',
+      body: { name: 'Sprint 2' },
+      csrf: true,
+    });
+    assert.equal(created.status, 200);
+    const secondBoard = created.body.board.id;
+
+    const second = await alice.request<WorkspaceBoardResponse>(`/api/board?project=${projectId}&board=${secondBoard}`);
+    assert.equal(second.status, 200);
+    assert.equal(second.body.board.name, 'Sprint 2');
+    assert.equal(second.body.boards.find((entry) => entry.id === secondBoard)?.creator?.displayName, 'bob');
+    assert.equal(second.body.columns.length, 3);
+
+    const card = await bob.request<{ card: { id: string; creator: { displayName: string } } }>('/api/board/cards', {
+      method: 'POST',
+      body: { columnId: first.body.columns[0]!.id, title: 'Solo prima bacheca' },
+      csrf: true,
+    });
+    assert.equal(card.status, 200);
+    assert.equal(card.body.card.creator.displayName, 'bob');
+
+    const moved = await alice.request(`/api/board/cards/${card.body.card.id}`, {
+      method: 'PATCH',
+      body: { columnId: second.body.columns[0]!.id },
+      csrf: true,
+    });
+    assert.equal(moved.status, 403);
+
+    const activities = await bob.request<{ tasks: Array<{ id: string; boardName: string }> }>(
+      `/api/projects/${projectId}/tasks`,
+    );
+    assert.equal(activities.status, 200);
+    assert.ok(activities.body.tasks.some((task) => task.id === card.body.card.id && task.boardName === 'Bacheca'));
+
+    const otherBoardCard = await alice.request<{ card: { id: string } }>('/api/board/cards', {
+      method: 'POST',
+      body: { columnId: second.body.columns[1]!.id, title: 'Solo seconda bacheca' },
+      csrf: true,
+    });
+    assert.equal(otherBoardCard.status, 200);
+
+    assert.equal((await bob.request(`/api/board/boards/${secondBoard}`, { method: 'DELETE', csrf: true })).status, 403);
+    const removed = await alice.request(`/api/board/boards/${secondBoard}`, { method: 'DELETE', csrf: true });
+    assert.equal(removed.status, 200);
+    assert.equal((await alice.request(`/api/board?project=${projectId}&board=${secondBoard}`)).status, 404);
+    assert.equal((await alice.request(`/api/board?project=${projectId}&board=${firstBoard}`)).status, 200);
+  });
+
+  it('shares project files with members independently from personal FDrive quotas', async () => {
+    const projectId = await newProject('File condivisi');
+    const aliceFile = await alice.upload('brief.txt', Buffer.from('Brief condiviso del progetto'), null, projectId);
+    assert.equal(aliceFile.status, 200);
+    const fileId = aliceFile.body.item!.id;
+
+    const personal = await alice.request<{ items: Array<{ id: string }> }>('/api/files');
+    assert.equal(personal.status, 200);
+    assert.ok(!personal.body.items.some((item) => item.id === fileId));
+
+    const listed = await bob.request<{ items: Array<{ id: string; name: string }>; storage: { usedBytes: number } }>(
+      `/api/projects/${projectId}/files`,
+    );
+    assert.equal(listed.status, 200);
+    assert.ok(listed.body.items.some((item) => item.id === fileId));
+    assert.ok(listed.body.storage.usedBytes >= 25);
+
+    const downloaded = await bob.download(fileId);
+    assert.equal(downloaded.status, 200);
+    assert.equal(downloaded.data.toString('utf8'), 'Brief condiviso del progetto');
+
+    const bobFile = await bob.upload('da-bob.txt', Buffer.from('Bob collabora'), null, projectId);
+    assert.equal(bobFile.status, 200);
+
+    const folder = await alice.request<{ item: { id: string } }>(`/api/projects/${projectId}/folders`, {
+      method: 'POST',
+      body: { name: 'Documenti' },
+      csrf: true,
+    });
+    assert.equal(folder.status, 200);
+    const nested = await bob.upload(
+      'nested.txt',
+      Buffer.from('File dentro una cartella'),
+      folder.body.item.id,
+      projectId,
+    );
+    assert.equal(nested.status, 200);
+    const allFiles = await bob.request<{ items: Array<{ name: string }> }>(`/api/projects/${projectId}/files?all=1`);
+    assert.ok(allFiles.body.items.some((item) => item.name === 'nested.txt'));
+    const aliceListing = await alice.request<{ items: Array<{ id: string; name: string }> }>(
+      `/api/projects/${projectId}/files`,
+    );
+    assert.ok(aliceListing.body.items.some((item) => item.name === 'da-bob.txt'));
+
+    assert.equal((await bob.request(`/api/files/${fileId}`, { method: 'DELETE', csrf: true })).status, 403);
+    const removed = await alice.request(`/api/files/${fileId}`, { method: 'DELETE', csrf: true });
+    assert.equal(removed.status, 200);
+    assert.equal((await bob.download(fileId)).status, 404);
+    assert.equal((await charlie.request(`/api/projects/${projectId}/files`)).status, 404);
+
+    const bobBlob = context.runtime.ctx.db
+      .prepare('SELECT storage_path FROM files WHERE id = ?')
+      .get(bobFile.body.item!.id) as { storage_path: string };
+    assert.ok(fs.existsSync(bobBlob.storage_path));
+    const deletedProject = await alice.request(`/api/projects/${projectId}`, { method: 'DELETE', csrf: true });
+    assert.equal(deletedProject.status, 200);
+    assert.equal((await alice.request(`/api/projects/${projectId}`)).status, 404);
+    assert.equal(fs.existsSync(bobBlob.storage_path), false);
+  });
+
+  it('stores shared documentation and exposes project activities to every member', async () => {
+    const projectId = await newProject('Documentazione');
+    const note = await bob.request<{ note: WorkspaceNote }>(`/api/projects/${projectId}/notes`, {
+      method: 'POST',
+      body: { title: 'Verbale', body: 'Decisioni della riunione' },
+      csrf: true,
+    });
+    assert.equal(note.status, 200);
+    assert.equal(note.body.note.author.id, (await bob.request<{ user: { id: string } }>('/api/auth/me')).body.user.id);
+
+    const notes = await alice.request<{ notes: WorkspaceNote[] }>(`/api/projects/${projectId}/notes`);
+    assert.equal(notes.status, 200);
+    assert.equal(notes.body.notes.length, 2);
+    const edited = await alice.request<{ note: WorkspaceNote }>(
+      `/api/projects/${projectId}/notes/${note.body.note.id}`,
+      { method: 'PATCH', body: { body: 'Decisioni aggiornate' }, csrf: true },
+    );
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.note.body, 'Decisioni aggiornate');
+    assert.equal((await charlie.request(`/api/projects/${projectId}/notes`)).status, 404);
+
+    const removed = await alice.request(`/api/projects/${projectId}/notes/${note.body.note.id}`, {
+      method: 'DELETE',
+      csrf: true,
+    });
+    assert.equal(removed.status, 200);
+    const remaining = await alice.request<{ notes: WorkspaceNote[] }>(`/api/projects/${projectId}/notes`);
+    assert.equal(remaining.body.notes.length, 1);
   });
 });

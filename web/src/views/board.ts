@@ -50,6 +50,12 @@ interface BoardMember {
   status?: string;
 }
 
+interface BoardCreator {
+  id: string;
+  username: string;
+  displayName: string;
+}
+
 interface BoardAttachment {
   id: string;
   fileId: string;
@@ -58,6 +64,7 @@ interface BoardAttachment {
   size: number;
   createdAt: number;
   createdBy: string;
+  creator: BoardCreator | null;
   isImage: boolean;
 }
 
@@ -79,6 +86,8 @@ interface BoardCard {
   dueComplete: boolean;
   coverFileId: string | null;
   position: number;
+  createdBy: string;
+  creator: BoardCreator | null;
   createdAt: number;
   updatedAt: number;
   tasks: BoardTask[];
@@ -94,6 +103,8 @@ interface BoardColumn {
   id: string;
   title: string;
   position: number;
+  createdBy: string | null;
+  creator: BoardCreator | null;
   createdAt: number;
   updatedAt: number;
   cards: BoardCard[];
@@ -107,13 +118,31 @@ interface BoardProject {
   role: 'owner' | 'member';
   chatRoomId: string | null;
   memberCount: number;
+  boardCount?: number;
+  cardCount?: number;
+  openCardCount?: number;
+  fileCount?: number;
+  usedBytes?: number;
+  quotaBytes?: number;
   createdAt: number;
+  updatedAt: number;
+}
+
+interface BoardSummary {
+  id: string;
+  name: string;
+  description: string;
+  position: number;
+  createdBy: string | null;
+  creator: BoardCreator | null;
   updatedAt: number;
 }
 
 interface BoardResponse {
   project: BoardProject;
   projects: BoardProject[];
+  board: BoardSummary;
+  boards: BoardSummary[];
   members: BoardMember[];
   labels: BoardLabel[];
   columns: BoardColumn[];
@@ -192,13 +221,16 @@ function createStatusPill(
   return button;
 }
 
-export function renderBoard(options: { projectId?: string; cardId?: string } = {}): View {
+export function renderBoard(options: { projectId?: string; boardId?: string; cardId?: string } = {}): View {
   let columns: BoardColumn[] = [];
   let project: BoardProject | null = null;
   let projects: BoardProject[] = [];
+  let board: BoardSummary | null = null;
+  let boards: BoardSummary[] = [];
   let members: BoardMember[] = [];
   let labels: BoardLabel[] = [];
   let currentProjectId = options.projectId ?? null;
+  let currentBoardId = options.boardId ?? null;
   let pendingCardId = options.cardId ?? null;
   let loading = true;
   let failed = false;
@@ -210,6 +242,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
   const projectNameEl = h('h1', { text: t('board.title') });
   const projectDescriptionEl = h('p', { class: 'sub', text: t('board.subtitle') });
   const projectPickerName = h('span', { text: t('board.title') });
+  const boardPickerName = h('span', { text: t('board.defaultBoard') });
   const chatBadge = h('span', { class: 'board-unread', hidden: true });
   const projectPicker = h(
     'button',
@@ -226,6 +259,35 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
     icon('kanban', 14),
     projectPickerName,
     icon('chevronDown', 12),
+  );
+  const boardPicker = h(
+    'button',
+    {
+      type: 'button',
+      class: 'board-project-picker board-picker',
+      'aria-label': t('board.boards'),
+      'aria-haspopup': 'menu',
+      hidden: true,
+      onclick: (event: MouseEvent) => {
+        event.stopPropagation();
+        openBoardPicker(boardPicker);
+      },
+    },
+    icon('kanban', 14),
+    boardPickerName,
+    icon('chevronDown', 12),
+  );
+  const boardMenuButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'icon-btn board-project-menu',
+      'aria-label': t('board.boardMenu'),
+      title: t('board.boardMenu'),
+      hidden: true,
+      onclick: () => openBoardMenu(boardMenuButton),
+    },
+    icon('more', 18),
   );
   const chatButton = h(
     'button',
@@ -287,6 +349,86 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
     showMenu(anchor, items);
   }
 
+  function openBoardPicker(anchor: HTMLElement): void {
+    if (!project) return;
+    const items: MenuItem[] = boards.map((entry) => ({
+      label: entry.name,
+      iconName: 'kanban',
+      selected: entry.id === board?.id,
+      onClick: () => {
+        if (entry.id !== board?.id) {
+          navigate(`/board?project=${encodeURIComponent(project!.id)}&board=${encodeURIComponent(entry.id)}`);
+        }
+      },
+    }));
+    items.push({ label: t('board.newBoard'), iconName: 'plus', onClick: () => void createBoard() });
+    showMenu(anchor, items);
+  }
+
+  function openBoardMenu(anchor: HTMLElement): void {
+    if (!board) return;
+    showMenu(anchor, [
+      { label: t('board.renameBoard'), iconName: 'pencil', onClick: () => void renameBoard() },
+      {
+        label: t('board.deleteBoard'),
+        iconName: 'trash',
+        danger: true,
+        onClick: () => void deleteBoard(),
+      },
+    ]);
+  }
+
+  async function createBoard(): Promise<void> {
+    if (!project) return;
+    const name = await promptDialog({
+      title: t('board.newBoard'),
+      label: t('board.boardName'),
+      placeholder: t('board.boardNamePlaceholder'),
+      confirmLabel: t('common.create'),
+    });
+    if (!name) return;
+    try {
+      const response = await api<{ board: BoardSummary }>(`/api/projects/${encodeURIComponent(project.id)}/boards`, {
+        method: 'POST',
+        body: { name },
+      });
+      toast(t('board.boardCreated'), 'success');
+      navigate(`/board?project=${encodeURIComponent(project.id)}&board=${encodeURIComponent(response.board.id)}`);
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    }
+  }
+
+  async function renameBoard(): Promise<void> {
+    if (!board) return;
+    const name = await promptDialog({
+      title: t('board.renameBoard'),
+      label: t('board.boardName'),
+      value: board.name,
+      confirmLabel: t('common.save'),
+    });
+    if (!name || name === board.name) return;
+    await mutate(() => api(`/api/board/boards/${encodeURIComponent(board!.id)}`, { method: 'PATCH', body: { name } }));
+  }
+
+  async function deleteBoard(): Promise<void> {
+    if (!board || !project) return;
+    const confirmed = await confirmDialog({
+      title: t('board.deleteBoard'),
+      message: t('board.deleteBoardText', { name: board.name }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/board/boards/${encodeURIComponent(board.id)}`, { method: 'DELETE' });
+      toast(t('board.boardDeleted'), 'success');
+      navigate(`/board?project=${encodeURIComponent(project.id)}`);
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    }
+  }
+
   function openProjectMenu(anchor: HTMLElement): void {
     if (!project) return;
     const items: MenuItem[] = [];
@@ -313,10 +455,16 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
   function syncUrl(): void {
     if (!currentProjectId) return;
     const url = new URL(location.href);
+    let changed = false;
     if (url.searchParams.get('project') !== currentProjectId) {
       url.searchParams.set('project', currentProjectId);
-      history.replaceState(null, '', `${url.pathname}${url.search}`);
+      changed = true;
     }
+    if (currentBoardId && url.searchParams.get('board') !== currentBoardId) {
+      url.searchParams.set('board', currentBoardId);
+      changed = true;
+    }
+    if (changed) history.replaceState(null, '', `${url.pathname}${url.search}`);
   }
 
   function clearCardParam(): void {
@@ -330,6 +478,10 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
     projectNameEl.textContent = project?.name ?? t('board.title');
     projectDescriptionEl.textContent = project?.description || t('board.subtitle');
     projectPickerName.textContent = project?.name ?? t('board.title');
+    boardPickerName.textContent = board?.name ?? t('board.defaultBoard');
+    boardPicker.hidden = !project || boards.length === 0;
+    boardPicker.disabled = !project;
+    boardMenuButton.hidden = !board;
     const chatRoomId = project?.chatRoomId ?? null;
     const unread = chatRoomId ? (state.rooms.find((room) => room.id === chatRoomId)?.unread ?? 0) : 0;
     chatBadge.textContent = String(unread);
@@ -351,15 +503,21 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
 
   async function load(): Promise<void> {
     try {
-      const suffix = currentProjectId ? `?project=${encodeURIComponent(currentProjectId)}` : '';
+      const params = new URLSearchParams();
+      if (currentProjectId) params.set('project', currentProjectId);
+      if (currentBoardId) params.set('board', currentBoardId);
+      const suffix = params.toString() ? `?${params.toString()}` : '';
       const response = await api<BoardResponse>(`/api/board${suffix}`);
       if (disposed) return;
       project = response.project;
       projects = response.projects;
+      board = response.board;
+      boards = response.boards;
       members = response.members;
       labels = response.labels;
       columns = response.columns;
       currentProjectId = response.project.id;
+      currentBoardId = response.board.id;
       syncUrl();
       failed = false;
     } catch (error) {
@@ -711,7 +869,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
   }
 
   async function createColumn(): Promise<void> {
-    if (!project) return;
+    if (!project || !board) return;
     const title = await promptDialog({
       title: t('board.newColumn'),
       label: t('board.columnName'),
@@ -720,7 +878,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
     });
     if (!title) return;
     await mutate(
-      () => api('/api/board/columns', { method: 'POST', body: { projectId: project?.id, title } }),
+      () => api('/api/board/columns', { method: 'POST', body: { boardId: board?.id, projectId: project?.id, title } }),
       t('board.columnCreated'),
     );
   }
@@ -1048,6 +1206,15 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
       icon('paperclip', 14),
       t('board.uploadAttachment'),
     );
+    const projectId = project?.id ?? null;
+    const pickButton = projectId
+      ? h(
+          'button',
+          { type: 'button', class: 'btn small', onclick: () => void pickProjectFile() },
+          icon('folder', 14),
+          t('board.pickProjectFile'),
+        )
+      : null;
     const renderAttachments = (): void => {
       attachmentsList.replaceChildren();
       if (!card.attachments?.length) {
@@ -1137,6 +1304,12 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
               h('span', {
                 text: `${formatBytes(attachment.size)}${isCover ? ` · ${t('board.cover')}` : ''}`,
               }),
+              attachment.creator
+                ? h('span', {
+                    class: 'board-attachment-author',
+                    text: t('board.attachmentAddedBy', { name: attachment.creator.displayName }),
+                  })
+                : null,
             ),
             h(
               'div',
@@ -1159,22 +1332,72 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
         );
       }
     };
+    const attachFile = async (fileId: string): Promise<void> => {
+      const response = await api<{ attachment: BoardAttachment; attachmentCount: number }>(
+        `/api/board/cards/${encodeURIComponent(card.id)}/attachments`,
+        { method: 'POST', body: { fileId } },
+      );
+      card.attachments = [...(card.attachments ?? []), response.attachment];
+      card.attachmentCount = response.attachmentCount;
+      renderAttachments();
+      refreshBoard();
+      toast(t('board.attachmentAdded'), 'success');
+    };
+
+    const pickProjectFile = async (): Promise<void> => {
+      if (!projectId) return;
+      try {
+        const response = await api<{
+          items: Array<{ id: string; name: string; size: number; kind: string; mime: string }>;
+        }>(`/api/projects/${encodeURIComponent(projectId)}/files?all=1`);
+        const files = response.items.filter(
+          (item) => item.kind === 'file' && !card.attachments?.some((entry) => entry.fileId === item.id),
+        );
+        const list = h('div', { class: 'board-project-file-list' });
+        const modal = openModal({
+          title: t('board.pickProjectFile'),
+          body: list,
+          actions: [{ label: t('common.cancel') }],
+        });
+        if (files.length === 0) {
+          list.append(h('p', { class: 'soft', text: t('board.noProjectFiles') }));
+          return;
+        }
+        for (const file of files) {
+          list.append(
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'board-project-file',
+                onclick: async () => {
+                  try {
+                    modal.close();
+                    await attachFile(file.id);
+                  } catch (error) {
+                    toast(errorMessage(error), 'error');
+                  }
+                },
+              },
+              icon(file.mime.startsWith('image/') ? 'image' : file.mime === 'application/pdf' ? 'pdf' : 'file', 18),
+              h('span', { class: 'board-project-file-name', text: file.name }),
+              h('span', { class: 'board-project-file-size', text: formatBytes(file.size) }),
+            ),
+          );
+        }
+      } catch (error) {
+        toast(errorMessage(error), 'error');
+      }
+    };
+
     uploadInput.addEventListener('change', async () => {
       const file = uploadInput.files?.[0];
       uploadInput.value = '';
       if (!file) return;
       uploadButton.disabled = true;
       try {
-        const uploaded = await uploadAndWait(file, null);
-        const response = await api<{ attachment: BoardAttachment; attachmentCount: number }>(
-          `/api/board/cards/${encodeURIComponent(card.id)}/attachments`,
-          { method: 'POST', body: { fileId: uploaded.id } },
-        );
-        card.attachments = [...(card.attachments ?? []), response.attachment];
-        card.attachmentCount = response.attachmentCount;
-        renderAttachments();
-        refreshBoard();
-        toast(t('board.attachmentUploaded'), 'success');
+        const uploaded = await uploadAndWait(file, null, undefined, project?.id);
+        await attachFile(uploaded.id);
       } catch (error) {
         toast(errorMessage(error), 'error');
       } finally {
@@ -1538,6 +1761,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
       title: t('board.editCard'),
       wide: true,
       className: 'board-card-modal',
+      dismissOnBackdrop: false,
       body: h(
         'div',
         { class: 'board-editor' },
@@ -1549,6 +1773,14 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
             { class: 'board-editor-meta' },
             statusPill,
             h('span', { class: 'board-editor-hint', text: t('board.cardStatusHint') }),
+            card.creator
+              ? h(
+                  'span',
+                  { class: 'board-editor-author' },
+                  icon('user', 13),
+                  h('span', { text: t('board.addedBy', { name: card.creator.displayName }) }),
+                )
+              : null,
           ),
           h(
             'div',
@@ -1592,7 +1824,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
               'div',
               { class: 'board-editor-section-head' },
               h('span', { class: 'board-editor-kicker', text: t('board.attachments') }),
-              uploadButton,
+              h('div', { class: 'board-attachment-buttons' }, pickButton, uploadButton),
             ),
             h('div', { class: 'board-attachment-help', text: t('board.attachmentHelp') }),
             uploadInput,
@@ -1664,7 +1896,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
     titleInput.select();
   }
 
-  function openComposer(column: BoardColumn): void {
+  function openComposer(column: BoardColumn, placement: 'top' | 'bottom' = 'bottom'): void {
     const list = boardEl.querySelector<HTMLElement>(`.board-cards[data-column-id="${column.id}"]`);
     if (!list) return;
     list.querySelector('.board-composer')?.remove();
@@ -1683,7 +1915,8 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
       input,
       h('div', { class: 'board-composer-actions' }, cancel, submit),
     );
-    list.insertBefore(composer, list.querySelector('.board-add-card'));
+    if (placement === 'top') list.prepend(composer);
+    else list.insertBefore(composer, list.querySelector('.board-add-card'));
     input.focus();
     let saving = false;
     const create = async (): Promise<void> => {
@@ -1973,7 +2206,20 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
       h(
         'div',
         { class: 'board-card-footer' },
-        h('div', { class: 'board-card-meta' }, icon('clock', 12), h('span', { text: relativeTime(card.updatedAt) })),
+        h(
+          'div',
+          { class: 'board-card-meta' },
+          icon('clock', 12),
+          card.creator
+            ? h(
+                'span',
+                { class: 'board-card-author', title: t('board.addedBy', { name: card.creator.displayName }) },
+                h('span', { text: relativeTime(card.updatedAt) }),
+                h('span', { class: 'board-card-author-sep', text: '·' }),
+                h('span', { class: 'board-card-author-name', text: card.creator.displayName }),
+              )
+            : h('span', { text: relativeTime(card.updatedAt) }),
+        ),
         dueBadge(card),
         taskProgress,
         counts,
@@ -2008,6 +2254,20 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
         h('span', { text: t('board.addCard') }),
       ),
     );
+    const topAddButton = h(
+      'button',
+      {
+        type: 'button',
+        class: 'icon-btn board-column-add',
+        'aria-label': t('board.addCard'),
+        title: t('board.addCard'),
+        onclick: (event: MouseEvent) => {
+          event.stopPropagation();
+          openComposer(column, 'top');
+        },
+      },
+      icon('plus', 16),
+    );
     attachDropTarget(cards, column);
     return h(
       'section',
@@ -2018,6 +2278,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
         h('span', { class: 'board-column-dot', 'aria-hidden': 'true' }),
         h('h2', { text: column.title }),
         h('span', { class: 'board-column-count', text: String(column.cards.length) }),
+        topAddButton,
         menuButton,
       ),
       cards,
@@ -2092,7 +2353,7 @@ export function renderBoard(options: { projectId?: string; cardId?: string } = {
     h(
       'div',
       { class: 'grow' },
-      h('div', { class: 'board-title-row' }, projectNameEl, projectPicker),
+      h('div', { class: 'board-title-row' }, projectNameEl, projectPicker, boardPicker, boardMenuButton),
       projectDescriptionEl,
     ),
     h(

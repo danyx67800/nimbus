@@ -55,6 +55,9 @@ describe('MCP board server with OAuth', () => {
   let cardId: string;
   let columnId: string;
   let projectId: string;
+  let secondBoardId: string;
+  let personalFileId: string;
+  let bobToken: string;
 
   async function authorizeCode(session: Client = admin): Promise<string> {
     const challenge = challengeFor(verifier);
@@ -65,7 +68,7 @@ describe('MCP board server with OAuth', () => {
       code_challenge: challenge,
       code_challenge_method: 'S256',
       state: 'state-123',
-      scope: 'board',
+      scope: 'board files',
     });
     const page = await session.request(`/oauth/authorize?${query.toString()}`);
     assert.equal(page.status, 200);
@@ -80,7 +83,7 @@ describe('MCP board server with OAuth', () => {
           code_challenge: challenge,
           code_challenge_method: 'S256',
           state: 'state-123',
-          scope: 'board',
+          scope: 'board files',
           csrf: session.csrf,
           decision: 'allow',
         }).toString(),
@@ -140,7 +143,7 @@ describe('MCP board server with OAuth', () => {
     });
     assert.equal(token.status, 200, token.text);
     assert.equal(token.body.token_type, 'Bearer');
-    assert.equal(token.body.scope, 'board');
+    assert.equal(token.body.scope, 'board files');
     accessToken = token.body.access_token ?? '';
     refreshToken = token.body.refresh_token ?? '';
     assert.ok(accessToken);
@@ -157,6 +160,7 @@ describe('MCP board server with OAuth', () => {
     assert.equal(metadata.body.issuer, context.base);
     assert.equal(metadata.body.registration_endpoint, `${context.base}/oauth/register`);
     assert.deepEqual(metadata.body.code_challenge_methods_supported, ['S256']);
+    assert.deepEqual(metadata.body.scopes_supported, ['board', 'files']);
 
     const resource = await admin.request<Record<string, unknown>>('/.well-known/oauth-protected-resource');
     assert.equal(resource.status, 200);
@@ -282,15 +286,82 @@ describe('MCP board server with OAuth', () => {
     assert.ok(tools.some((tool) => tool.name === 'board_get'));
     assert.ok(tools.some((tool) => tool.name === 'board_create_card'));
     assert.ok(tools.some((tool) => tool.name === 'board_update_card'));
+    assert.ok(tools.some((tool) => tool.name === 'board_list_boards'));
+    assert.ok(tools.some((tool) => tool.name === 'board_create_board'));
+    assert.ok(tools.some((tool) => tool.name === 'board_list_notes'));
+    assert.ok(tools.some((tool) => tool.name === 'board_list_activities'));
+    assert.ok(tools.some((tool) => tool.name === 'board_attach_file'));
+    assert.ok(tools.some((tool) => tool.name === 'files_list'));
+    assert.ok(tools.some((tool) => tool.name === 'files_read'));
+    assert.ok(tools.some((tool) => tool.name === 'files_write'));
 
     const board = await callTool(context.base, accessToken, 'board_get');
-    const project = board.project as { id: string; name: string };
-    const columns = board.columns as Array<{ id: string; cards: unknown[] }>;
+    const project = board.project as { id: string; name: string; creator: { displayName: string } };
+    const selectedBoard = board.board as {
+      id: string;
+      creator: { displayName: string };
+      columnCount: number;
+    };
+    const columns = board.columns as Array<{ id: string; cards: unknown[]; creator: { displayName: string } }>;
     assert.ok(project.id);
     assert.equal(project.name, 'Bacheca');
+    assert.equal(project.creator.displayName, 'Admin');
+    assert.equal(selectedBoard.creator.displayName, 'Admin');
+    assert.equal(selectedBoard.columnCount, 3);
     assert.ok(columns.length >= 3);
+    assert.equal(columns[0]?.creator.displayName, 'Admin');
     projectId = project.id;
     columnId = columns[0]!.id;
+  });
+
+  it('exposes multiple boards, notes and aggregated activities with their authors', async () => {
+    const createdBoard = await callTool(context.base, accessToken, 'board_create_board', {
+      projectId,
+      name: 'Bacheca secondaria',
+      description: 'Verifica MCP',
+    });
+    const board = createdBoard.board as { id: string; name: string; creator: { displayName: string } };
+    secondBoardId = board.id;
+    assert.equal(board.name, 'Bacheca secondaria');
+    assert.equal(board.creator.displayName, 'Admin');
+
+    const listed = await callTool(context.base, accessToken, 'board_list_boards', { projectId });
+    const boards = listed.boards as Array<{ id: string; name: string }>;
+    assert.ok(boards.some((entry) => entry.id === secondBoardId && entry.name === 'Bacheca secondaria'));
+
+    const second = await callTool(context.base, accessToken, 'board_get', { projectId, boardId: secondBoardId });
+    assert.equal((second.board as { id: string }).id, secondBoardId);
+    assert.equal((second.columns as unknown[]).length, 3);
+
+    const note = await callTool(context.base, accessToken, 'board_create_note', {
+      projectId,
+      title: 'Decisioni MCP',
+      body: 'Contenuto della nota.',
+    });
+    const noteId = (note.note as { id: string }).id;
+    const notes = await callTool(context.base, accessToken, 'board_list_notes', { projectId });
+    assert.ok(
+      (notes.notes as Array<{ id: string; creator: { displayName: string } }>).some((entry) => entry.id === noteId),
+    );
+    const noteDetail = await callTool(context.base, accessToken, 'board_get_note', { noteId });
+    assert.equal((noteDetail.note as { body: string }).body, 'Contenuto della nota.');
+    await callTool(context.base, accessToken, 'board_update_note', { noteId, body: 'Nota aggiornata.' });
+    const updated = await callTool(context.base, accessToken, 'board_get_note', { noteId });
+    assert.equal((updated.note as { body: string }).body, 'Nota aggiornata.');
+
+    const activities = await callTool(context.base, accessToken, 'board_list_activities', { projectId });
+    assert.ok(Array.isArray(activities.activities));
+
+    const renamed = await callTool(context.base, accessToken, 'board_update_board', {
+      boardId: secondBoardId,
+      name: 'Bacheca rinominata',
+    });
+    assert.equal((renamed.board as { name: string }).name, 'Bacheca rinominata');
+    await callTool(context.base, accessToken, 'board_delete_board', { boardId: secondBoardId });
+    const afterDelete = await callTool(context.base, accessToken, 'board_list_boards', { projectId });
+    assert.ok(!(afterDelete.boards as Array<{ id: string }>).some((entry) => entry.id === secondBoardId));
+
+    await callTool(context.base, accessToken, 'board_delete_note', { noteId });
   });
 
   it('creates, moves, annotates and reads cards through MCP', async () => {
@@ -320,9 +391,13 @@ describe('MCP board server with OAuth', () => {
     assert.equal(movedCard.tasks[0]?.done, true);
 
     const detail = await callTool(context.base, accessToken, 'board_get_card', { cardId });
-    const detailCard = detail.card as { comments: Array<{ body: string }> };
+    const detailCard = detail.card as {
+      comments: Array<{ body: string }>;
+      creator: { displayName: string };
+    };
     assert.equal(detailCard.comments.length, 1);
     assert.equal(detailCard.comments[0]?.body, 'Creato via MCP');
+    assert.equal(detailCard.creator.displayName, 'Admin');
 
     const search = await callTool(context.base, accessToken, 'board_search', { query: 'lancio' });
     const results = search.results as Array<{ cardId: string; projectId: string }>;
@@ -382,7 +457,7 @@ describe('MCP board server with OAuth', () => {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
     assert.equal(exchanged.status, 200, exchanged.text);
-    const bobToken = exchanged.body.access_token ?? '';
+    bobToken = exchanged.body.access_token ?? '';
     assert.ok(bobToken);
 
     const bobBoard = await callTool(context.base, bobToken, 'board_get');
@@ -394,6 +469,91 @@ describe('MCP board server with OAuth', () => {
     });
     assert.equal(denied.status, 200);
     assert.equal((denied.body.result as RpcToolResult).isError, true);
+  });
+
+  it('manages and reads personal files through MCP', async () => {
+    const folder = await callTool(context.base, accessToken, 'files_create_folder', { name: 'Documenti MCP' });
+    const folderId = (folder.item as { id: string }).id;
+
+    const written = await callTool(context.base, accessToken, 'files_write', {
+      name: 'nota.txt',
+      parentId: folderId,
+      content: 'Ciao dal test MCP',
+      mime: 'text/plain',
+    });
+    const item = written.item as { id: string; owner: { displayName: string }; contentTool: string };
+    personalFileId = item.id;
+    assert.equal(item.owner.displayName, 'Admin');
+    assert.equal(item.contentTool, 'files_read');
+
+    const listed = await callTool(context.base, accessToken, 'files_list', { parentId: folderId });
+    const items = listed.items as Array<{ id: string; name: string }>;
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.name, 'nota.txt');
+
+    const read = await callTool(context.base, accessToken, 'files_read', { fileId: personalFileId });
+    assert.equal(read.encoding, 'utf8');
+    assert.equal(read.content, 'Ciao dal test MCP');
+    assert.equal(read.truncated, false);
+
+    const partial = await callTool(context.base, accessToken, 'files_read', {
+      fileId: personalFileId,
+      maxBytes: 4,
+    });
+    assert.equal(partial.content, 'Ciao');
+    assert.equal(partial.truncated, true);
+    assert.equal(partial.nextOffset, 4);
+
+    await callTool(context.base, accessToken, 'files_update', {
+      fileId: personalFileId,
+      name: 'nota-rinominata.txt',
+      favorite: true,
+    });
+    const favorites = await callTool(context.base, accessToken, 'files_list', { view: 'favorites' });
+    assert.ok(
+      (favorites.items as Array<{ id: string; favorite: boolean; name: string }>).some(
+        (entry) => entry.id === personalFileId && entry.favorite && entry.name === 'nota-rinominata.txt',
+      ),
+    );
+
+    const attached = await callTool(context.base, accessToken, 'board_attach_file', {
+      cardId,
+      fileId: personalFileId,
+    });
+    const attachment = attached.attachment as { id: string; creator: { displayName: string } };
+    assert.equal(attachment.creator.displayName, 'Admin');
+    const cardDetail = await callTool(context.base, accessToken, 'board_get_card', { cardId });
+    assert.ok(
+      (
+        cardDetail.card as { attachments: Array<{ fileId: string; creator: { displayName: string } }> }
+      ).attachments.some((entry) => entry.fileId === personalFileId && entry.creator.displayName === 'Admin'),
+    );
+    await callTool(context.base, accessToken, 'board_remove_attachment', {
+      cardId,
+      attachmentId: attachment.id,
+    });
+
+    const denied = await rpc(context.base, bobToken, 'tools/call', {
+      name: 'files_read',
+      arguments: { fileId: personalFileId },
+    });
+    assert.equal(denied.status, 200);
+    assert.equal((denied.body.result as RpcToolResult).isError, true);
+
+    await callTool(context.base, accessToken, 'files_delete', { fileId: personalFileId });
+    const trash = await callTool(context.base, accessToken, 'files_list', { view: 'trash' });
+    assert.ok((trash.items as Array<{ id: string }>).some((entry) => entry.id === personalFileId));
+    await callTool(context.base, accessToken, 'files_restore', { fileId: personalFileId });
+    const restored = await callTool(context.base, accessToken, 'files_read', { fileId: personalFileId });
+    assert.equal(restored.content, 'Ciao dal test MCP');
+    await callTool(context.base, accessToken, 'files_delete', { fileId: personalFileId });
+    await callTool(context.base, accessToken, 'files_delete', { fileId: personalFileId, permanent: true });
+    const gone = await rpc(context.base, accessToken, 'tools/call', {
+      name: 'files_read',
+      arguments: { fileId: personalFileId },
+    });
+    assert.equal(gone.status, 200);
+    assert.equal((gone.body.result as RpcToolResult).isError, true);
   });
 
   it('issues personal CLI tokens that authenticate MCP requests', async () => {
@@ -416,9 +576,20 @@ describe('MCP board server with OAuth', () => {
     assert.equal((initialized.body.result as { protocolVersion: string }).protocolVersion, '2025-06-18');
 
     const tools = await rpc(context.base, token, 'tools/list');
-    assert.ok(
-      (tools.body.result as { tools: Array<{ name: string }> }).tools.some((tool) => tool.name === 'board_get'),
-    );
+    const personalTools = (tools.body.result as { tools: Array<{ name: string }> }).tools;
+    assert.ok(personalTools.some((tool) => tool.name === 'board_get'));
+    assert.ok(personalTools.some((tool) => tool.name === 'files_list'));
+    assert.ok(personalTools.some((tool) => tool.name === 'files_read'));
+
+    const tokenFile = await callTool(context.base, token, 'files_write', {
+      name: 'token-test.txt',
+      content: 'Letto con token personale',
+    });
+    const tokenFileId = (tokenFile.item as { id: string }).id;
+    const tokenRead = await callTool(context.base, token, 'files_read', { fileId: tokenFileId });
+    assert.equal(tokenRead.content, 'Letto con token personale');
+    await callTool(context.base, token, 'files_delete', { fileId: tokenFileId });
+    await callTool(context.base, token, 'files_delete', { fileId: tokenFileId, permanent: true });
 
     const listed = await admin.request<{ tokens: Array<{ id: string; name: string }> }>('/api/mcp/tokens');
     assert.equal(listed.status, 200);

@@ -6,6 +6,7 @@ export interface FileRow {
   id: string;
   owner_id: string;
   parent_id: string | null;
+  project_id: string | null;
   name: string;
   kind: 'file' | 'folder';
   size: number;
@@ -31,6 +32,14 @@ export function getFile(db: Db, id: string): FileRow | null {
 }
 
 export function getPermission(db: Db, file: FileRow, userId: string): Permission | null {
+  if (file.project_id) {
+    if (file.deleted_at !== null) return null;
+    const member = db
+      .prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?')
+      .get(file.project_id, userId) as { role: 'owner' | 'member' } | undefined;
+    if (!member) return null;
+    return member.role === 'owner' ? 'owner' : 'write';
+  }
   if (file.owner_id === userId) return 'owner';
   if (file.deleted_at !== null) return null;
   let best: Permission | null = null;
@@ -161,6 +170,7 @@ export function fileJson(
   return {
     id: file.id,
     parentId: file.parent_id,
+    projectId: file.project_id,
     name: file.name,
     kind: file.kind,
     size: file.size,

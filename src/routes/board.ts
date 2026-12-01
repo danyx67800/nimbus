@@ -6,6 +6,14 @@ import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { canRead, getFile } from '../files/access.js';
 import { enforceRate, parseBody } from '../http/helpers.js';
 import { requireAuth } from '../http/security.js';
+import {
+  type BoardRow,
+  createBoardRecord,
+  createProjectWorkspace,
+  ensureProjectBoard,
+  projectBoards,
+} from '../projects/service.js';
+import { removeBlobIfExists } from '../storage.js';
 import { assertUuid, newId, nowMs, sanitizePlainText } from '../util.js';
 
 type ProjectRow = {
@@ -14,12 +22,20 @@ type ProjectRow = {
   name: string;
   description: string;
   chat_room_id: string | null;
+  used_bytes: number;
+  quota_bytes: number;
   created_at: number;
   updated_at: number;
 };
 
 type ProjectAccessRow = ProjectRow & { role: 'owner' | 'member' };
-type ProjectListRow = ProjectAccessRow & { member_count: number };
+type ProjectListRow = ProjectAccessRow & {
+  member_count: number;
+  board_count: number;
+  card_count: number;
+  open_card_count: number;
+  file_count: number;
+};
 
 type MemberRow = {
   user_id: string;
@@ -33,13 +49,17 @@ type ColumnRow = {
   id: string;
   owner_id: string;
   project_id: string | null;
+  board_id: string | null;
   title: string;
   position: number;
+  created_by: string | null;
   created_at: number;
   updated_at: number;
+  creator_username?: string | null;
+  creator_display_name?: string | null;
 };
 
-type ColumnAccessRow = ColumnRow & { project_id: string };
+type ColumnAccessRow = ColumnRow & { project_id: string; board_id: string };
 
 type CardRow = {
   id: string;
@@ -54,9 +74,11 @@ type CardRow = {
   position: number;
   created_at: number;
   updated_at: number;
+  creator_username?: string | null;
+  creator_display_name?: string | null;
 };
 
-type CardAccessRow = CardRow & { project_id: string };
+type CardAccessRow = CardRow & { project_id: string; board_id: string };
 
 type TaskRow = {
   id: string;
@@ -98,6 +120,8 @@ type AttachmentRow = {
   name: string;
   mime: string;
   size: number;
+  creator_username?: string | null;
+  creator_display_name?: string | null;
 };
 
 const CARD_STATUSES = ['todo', 'doing', 'done'] as const;
@@ -111,6 +135,7 @@ const STATUS_TITLES: Record<CardStatus, string[]> = {
 
 const MAX_PROJECTS = 50;
 const MAX_MEMBERS = 50;
+const MAX_BOARDS = 20;
 const MAX_COLUMNS = 24;
 const MAX_CARDS_PER_COLUMN = 1000;
 const MAX_TASKS_PER_CARD = 100;
@@ -119,7 +144,6 @@ const MAX_ATTACHMENTS_PER_CARD = 20;
 const MAX_LABELS = 30;
 const MAX_TASK_NOTES = 8000;
 const MAX_COMMENT = 4000;
-const DEFAULT_COLUMNS = ['Da fare', 'In corso', 'Completate'];
 
 function statusForColumnTitle(title: string): CardStatus | null {
   const normalized = title.trim().toLowerCase();
@@ -155,6 +179,27 @@ function requireProjectOwner(db: AppContext['db'], projectId: string, userId: st
   return project;
 }
 
+function requireBoard(
+  db: AppContext['db'],
+  boardId: string,
+  userId: string,
+  projectId?: string,
+): BoardRow & { role: 'owner' | 'member' } {
+  const row = db
+    .prepare(
+      `SELECT b.*, u.username AS creator_username, u.display_name AS creator_display_name, pm.role
+       FROM project_boards b
+       LEFT JOIN users u ON u.id = b.created_by
+       JOIN project_members pm ON pm.project_id = b.project_id AND pm.user_id = ?
+       WHERE b.id = ?${projectId ? ' AND b.project_id = ?' : ''}`,
+    )
+    .get(...(projectId ? [userId, boardId, projectId] : [userId, boardId])) as
+    | (BoardRow & { role: 'owner' | 'member' })
+    | undefined;
+  if (!row) throw notFound('Bacheca non trovata');
+  return row;
+}
+
 function projectMembers(db: AppContext['db'], projectId: string): MemberRow[] {
   return db
     .prepare(
@@ -178,7 +223,14 @@ function memberJson(ctx: AppContext, row: MemberRow): Record<string, unknown> {
 function projectsForUser(db: AppContext['db'], userId: string): ProjectListRow[] {
   return db
     .prepare(
-      `SELECT p.*, pm.role, (SELECT COUNT(*) FROM project_members x WHERE x.project_id = p.id) AS member_count
+      `SELECT p.*, pm.role,
+              (SELECT COUNT(*) FROM project_members x WHERE x.project_id = p.id) AS member_count,
+              (SELECT COUNT(*) FROM project_boards b WHERE b.project_id = p.id) AS board_count,
+              (SELECT COUNT(*) FROM board_cards c JOIN board_columns col ON col.id = c.column_id
+               WHERE col.project_id = p.id) AS card_count,
+              (SELECT COUNT(*) FROM board_cards c JOIN board_columns col ON col.id = c.column_id
+               WHERE col.project_id = p.id AND c.status != 'done') AS open_card_count,
+              (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.deleted_at IS NULL) AS file_count
        FROM projects p JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
        ORDER BY p.updated_at DESC, p.created_at DESC`,
     )
@@ -186,8 +238,8 @@ function projectsForUser(db: AppContext['db'], userId: string): ProjectListRow[]
 }
 
 function projectJson(
-  row: ProjectAccessRow,
-  memberCount = 0,
+  row: ProjectAccessRow & Partial<ProjectListRow>,
+  memberCount = Number(row.member_count ?? 0),
   chatRoomId: string | null = row.chat_room_id,
 ): Record<string, unknown> {
   return {
@@ -198,6 +250,34 @@ function projectJson(
     role: row.role,
     chatRoomId,
     memberCount,
+    boardCount: Number(row.board_count ?? 0),
+    cardCount: Number(row.card_count ?? 0),
+    openCardCount: Number(row.open_card_count ?? 0),
+    fileCount: Number(row.file_count ?? 0),
+    usedBytes: Number(row.used_bytes ?? 0),
+    quotaBytes: Number(row.quota_bytes ?? 0),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function creatorJson(
+  id: string | null,
+  username: string | null | undefined,
+  displayName: string | null | undefined,
+): Record<string, string> | null {
+  if (!id || !username) return null;
+  return { id, username, displayName: displayName || username };
+}
+
+function boardJson(row: BoardRow): Record<string, unknown> {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    position: Number(row.position),
+    createdBy: row.created_by,
+    creator: creatorJson(row.created_by, row.creator_username, row.creator_display_name),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -206,8 +286,11 @@ function projectJson(
 function columnJson(row: ColumnRow): Record<string, unknown> {
   return {
     id: row.id,
+    boardId: row.board_id,
     title: row.title,
     position: Number(row.position),
+    createdBy: row.created_by,
+    creator: creatorJson(row.created_by, row.creator_username, row.creator_display_name),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -240,6 +323,7 @@ function attachmentJson(row: AttachmentRow): Record<string, unknown> {
     size: Number(row.size),
     createdAt: Number(row.created_at),
     createdBy: row.created_by,
+    creator: creatorJson(row.created_by, row.creator_username, row.creator_display_name),
     isImage: row.mime.startsWith('image/'),
   };
 }
@@ -272,6 +356,8 @@ function cardJson(
     dueComplete: Boolean(row.due_complete),
     coverFileId: row.cover_file_id,
     position: Number(row.position),
+    createdBy: row.owner_id,
+    creator: creatorJson(row.owner_id, row.creator_username, row.creator_display_name),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     tasks: tasks.map(taskJson),
@@ -304,7 +390,9 @@ function cardJsonWithPresence(
 function requireColumn(db: AppContext['db'], id: string, userId: string): ColumnAccessRow {
   const row = db
     .prepare(
-      `SELECT c.* FROM board_columns c
+      `SELECT c.*, u.username AS creator_username, u.display_name AS creator_display_name
+       FROM board_columns c
+       LEFT JOIN users u ON u.id = c.created_by
        JOIN project_members pm ON pm.project_id = c.project_id AND pm.user_id = ?
        WHERE c.id = ? AND c.project_id IS NOT NULL`,
     )
@@ -316,8 +404,11 @@ function requireColumn(db: AppContext['db'], id: string, userId: string): Column
 function requireCard(db: AppContext['db'], id: string, userId: string): CardAccessRow {
   const row = db
     .prepare(
-      `SELECT c.*, col.project_id AS project_id FROM board_cards c
+      `SELECT c.*, u.username AS creator_username, u.display_name AS creator_display_name,
+              col.project_id AS project_id, col.board_id AS board_id
+       FROM board_cards c
        JOIN board_columns col ON col.id = c.column_id
+       LEFT JOIN users u ON u.id = c.owner_id
        JOIN project_members pm ON pm.project_id = col.project_id AND pm.user_id = ?
        WHERE c.id = ? AND col.project_id IS NOT NULL`,
     )
@@ -386,17 +477,17 @@ function attachmentCount(db: AppContext['db'], cardId: string): number {
   return Number(row.n);
 }
 
-function columnIdForStatus(db: AppContext['db'], projectId: string, status: CardStatus): string | null {
+function columnIdForStatus(db: AppContext['db'], boardId: string, status: CardStatus): string | null {
   const rows = db
-    .prepare('SELECT id, title FROM board_columns WHERE project_id = ? ORDER BY position ASC, created_at ASC')
-    .all(projectId) as Array<{ id: string; title: string }>;
+    .prepare('SELECT id, title FROM board_columns WHERE board_id = ? ORDER BY position ASC, created_at ASC')
+    .all(boardId) as Array<{ id: string; title: string }>;
   return rows.find((row) => statusForColumnTitle(row.title) === status)?.id ?? null;
 }
 
-function nextColumnPosition(db: AppContext['db'], projectId: string): number {
+function nextColumnPosition(db: AppContext['db'], boardId: string): number {
   const row = db
-    .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM board_columns WHERE project_id = ?')
-    .get(projectId) as { next: number };
+    .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM board_columns WHERE board_id = ?')
+    .get(boardId) as { next: number };
   return Number(row.next);
 }
 
@@ -419,55 +510,27 @@ function cardCount(db: AppContext['db'], columnId: string): number {
   return Number(row.n);
 }
 
-function ensureProjectColumns(db: AppContext['db'], projectId: string): void {
-  const existing = db.prepare('SELECT COUNT(*) AS n FROM board_columns WHERE project_id = ?').get(projectId) as {
-    n: number;
-  };
-  if (Number(existing.n) > 0) return;
-  const now = nowMs();
-  for (const [position, title] of DEFAULT_COLUMNS.entries()) {
-    db.prepare(
-      'INSERT INTO board_columns (id, owner_id, project_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).run(
-      newId(),
-      (db.prepare('SELECT owner_id FROM projects WHERE id = ?').get(projectId) as { owner_id: string }).owner_id,
-      projectId,
-      title,
-      position,
-      now,
-      now,
-    );
-  }
-}
-
-function createProjectRecord(
-  db: AppContext['db'],
-  ownerId: string,
-  name: string,
-  description: string,
-): ProjectAccessRow {
+function createProjectRecord(ctx: AppContext, ownerId: string, name: string, description: string): ProjectAccessRow {
+  const { db } = ctx;
   const id = newId();
   const now = nowMs();
   db.prepare(
-    'INSERT INTO projects (id, owner_id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(id, ownerId, name, description, now, now);
+    `INSERT INTO projects (id, owner_id, name, description, quota_bytes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, ownerId, name, description, ctx.config.defaultQuotaBytes, now, now);
   db.prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)").run(
     id,
     ownerId,
     now,
   );
-  for (const [position, title] of DEFAULT_COLUMNS.entries()) {
-    db.prepare(
-      'INSERT INTO board_columns (id, owner_id, project_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).run(newId(), ownerId, id, title, position, now, now);
-  }
+  createProjectWorkspace(ctx, id, ownerId, description);
   return { ...getProjectRow(db, id)!, role: 'owner' };
 }
 
 function ensureDefaultProject(ctx: AppContext, userId: string): ProjectAccessRow {
   const existing = projectsForUser(ctx.db, userId)[0];
   if (existing) return existing;
-  return withTransaction(ctx.db, () => createProjectRecord(ctx.db, userId, 'Bacheca', ''));
+  return withTransaction(ctx.db, () => createProjectRecord(ctx, userId, 'Bacheca', ''));
 }
 
 function syncProjectChatMembers(ctx: AppContext, project: ProjectRow, roomId: string): void {
@@ -523,7 +586,12 @@ function ensureProjectChat(ctx: AppContext, project: ProjectAccessRow): string {
   return roomId;
 }
 
-function shareAttachmentWithProject(ctx: AppContext, projectId: string, file: { id: string; owner_id: string }): void {
+function shareAttachmentWithProject(
+  ctx: AppContext,
+  projectId: string,
+  file: { id: string; owner_id: string; project_id?: string | null },
+): void {
+  if (file.project_id) return;
   const members = projectMembers(ctx.db, projectId);
   const now = nowMs();
   for (const member of members) {
@@ -560,7 +628,7 @@ function shareProjectAttachmentsWithMember(ctx: AppContext, projectId: string, u
        JOIN board_cards c ON c.id = a.card_id
        JOIN board_columns col ON col.id = c.column_id
        JOIN files f ON f.id = a.file_id
-       WHERE col.project_id = ? AND f.deleted_at IS NULL`,
+       WHERE col.project_id = ? AND f.deleted_at IS NULL AND f.project_id IS NULL`,
     )
     .all(projectId) as Array<{ file_id: string; owner_id: string }>;
   for (const row of rows) {
@@ -576,33 +644,39 @@ function shareProjectAttachmentsWithMember(ctx: AppContext, projectId: string, u
   }
 }
 
-function loadBoard(ctx: AppContext, projectId: string): Array<Record<string, unknown>> {
+function loadBoard(ctx: AppContext, boardId: string): Array<Record<string, unknown>> {
   const { db } = ctx;
   const columns = db
-    .prepare('SELECT * FROM board_columns WHERE project_id = ? ORDER BY position ASC, created_at ASC')
-    .all(projectId) as unknown as ColumnRow[];
+    .prepare(
+      `SELECT c.*, u.username AS creator_username, u.display_name AS creator_display_name
+       FROM board_columns c LEFT JOIN users u ON u.id = c.created_by
+       WHERE c.board_id = ? ORDER BY c.position ASC, c.created_at ASC`,
+    )
+    .all(boardId) as unknown as ColumnRow[];
   const cards = db
     .prepare(
-      `SELECT c.* FROM board_cards c JOIN board_columns col ON col.id = c.column_id
-       WHERE col.project_id = ? ORDER BY c.position ASC, c.created_at ASC`,
+      `SELECT c.*, u.username AS creator_username, u.display_name AS creator_display_name
+       FROM board_cards c JOIN board_columns col ON col.id = c.column_id
+       LEFT JOIN users u ON u.id = c.owner_id
+       WHERE col.board_id = ? ORDER BY c.position ASC, c.created_at ASC`,
     )
-    .all(projectId) as unknown as CardRow[];
+    .all(boardId) as unknown as CardRow[];
   const tasks = db
     .prepare(
       `SELECT t.* FROM board_card_tasks t JOIN board_cards c ON c.id = t.card_id
        JOIN board_columns col ON col.id = c.column_id
-       WHERE col.project_id = ? ORDER BY t.position ASC, t.created_at ASC`,
+       WHERE col.board_id = ? ORDER BY t.position ASC, t.created_at ASC`,
     )
-    .all(projectId) as unknown as TaskRow[];
+    .all(boardId) as unknown as TaskRow[];
   const labelRows = db
     .prepare(
       `SELECT cl.card_id, l.* FROM board_card_labels cl
        JOIN board_labels l ON l.id = cl.label_id
        JOIN board_cards c ON c.id = cl.card_id
        JOIN board_columns col ON col.id = c.column_id
-       WHERE col.project_id = ? ORDER BY l.created_at ASC`,
+       WHERE col.board_id = ? ORDER BY l.created_at ASC`,
     )
-    .all(projectId) as unknown as Array<LabelRow & { card_id: string }>;
+    .all(boardId) as unknown as Array<LabelRow & { card_id: string }>;
   const assigneeRows = db
     .prepare(
       `SELECT cm.card_id, cm.user_id, u.username, u.display_name, u.presence, pm.role
@@ -611,24 +685,24 @@ function loadBoard(ctx: AppContext, projectId: string): Array<Record<string, unk
        JOIN board_cards c ON c.id = cm.card_id
        JOIN board_columns col ON col.id = c.column_id
        JOIN project_members pm ON pm.project_id = col.project_id AND pm.user_id = cm.user_id
-       WHERE col.project_id = ? ORDER BY u.display_name COLLATE NOCASE`,
+       WHERE col.board_id = ? ORDER BY u.display_name COLLATE NOCASE`,
     )
-    .all(projectId) as unknown as Array<MemberRow & { card_id: string }>;
+    .all(boardId) as unknown as Array<MemberRow & { card_id: string }>;
   const commentCounts = db
     .prepare(
       `SELECT bc.card_id, COUNT(*) AS n FROM board_card_comments bc
        JOIN board_cards c ON c.id = bc.card_id JOIN board_columns col ON col.id = c.column_id
-       WHERE col.project_id = ? GROUP BY bc.card_id`,
+       WHERE col.board_id = ? GROUP BY bc.card_id`,
     )
-    .all(projectId) as Array<{ card_id: string; n: number }>;
+    .all(boardId) as Array<{ card_id: string; n: number }>;
   const attachmentCounts = db
     .prepare(
       `SELECT a.card_id, COUNT(*) AS n FROM board_card_attachments a
        JOIN files f ON f.id = a.file_id
        JOIN board_cards c ON c.id = a.card_id JOIN board_columns col ON col.id = c.column_id
-       WHERE col.project_id = ? AND f.deleted_at IS NULL GROUP BY a.card_id`,
+       WHERE col.board_id = ? AND f.deleted_at IS NULL GROUP BY a.card_id`,
     )
-    .all(projectId) as Array<{ card_id: string; n: number }>;
+    .all(boardId) as Array<{ card_id: string; n: number }>;
 
   const cardsByColumn = new Map<string, CardRow[]>();
   const tasksByCard = new Map<string, TaskRow[]>();
@@ -693,8 +767,10 @@ function cardDetail(ctx: AppContext, card: CardRow): Record<string, unknown> {
     .all(card.id) as unknown as CommentRow[];
   const attachments = ctx.db
     .prepare(
-      `SELECT a.id, a.card_id, a.file_id, a.created_by, a.created_at, f.name, f.mime, f.size
+      `SELECT a.id, a.card_id, a.file_id, a.created_by, a.created_at, f.name, f.mime, f.size,
+              u.username AS creator_username, u.display_name AS creator_display_name
        FROM board_card_attachments a JOIN files f ON f.id = a.file_id
+       LEFT JOIN users u ON u.id = a.created_by
        WHERE a.card_id = ? AND f.deleted_at IS NULL ORDER BY a.created_at ASC`,
     )
     .all(card.id) as unknown as AttachmentRow[];
@@ -729,7 +805,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     if (Number(count.n) >= MAX_PROJECTS) throw conflict(`Puoi creare al massimo ${MAX_PROJECTS} progetti`);
     const project = withTransaction(db, () =>
       createProjectRecord(
-        db,
+        ctx,
         user.id,
         sanitizePlainText(body.name, 80),
         body.description === undefined ? '' : sanitizePlainText(body.description, 4000),
@@ -743,25 +819,106 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.get('/api/board', async (req) => {
     const { user } = requireAuth(req);
-    const requested = (req.query as { project?: string }).project;
-    const project = requested
-      ? requireProject(db, assertUuid(requested, 'project'), user.id)
+    const query = req.query as { project?: string; board?: string };
+    const project = query.project
+      ? requireProject(db, assertUuid(query.project, 'project'), user.id)
       : ensureDefaultProject(ctx, user.id);
-    ensureProjectColumns(db, project.id);
     const chatRoomId = ensureProjectChat(ctx, {
       ...project,
       chat_room_id: getProjectRow(db, project.id)?.chat_room_id ?? null,
     });
     const fresh = getProjectRow(db, project.id);
     if (!fresh) throw notFound('Progetto non trovato');
+    const defaultBoard = ensureProjectBoard(db, project.id, fresh.owner_id).board;
+    const board = query.board ? requireBoard(db, assertUuid(query.board, 'board'), user.id, project.id) : defaultBoard;
     const members = projectMembers(db, project.id);
     return {
       project: projectJson({ ...fresh, role: project.role }, members.length, chatRoomId),
       projects: projectsForUser(db, user.id).map((row) => projectJson(row, Number(row.member_count))),
+      board: boardJson(board),
+      boards: projectBoards(db, project.id).map(boardJson),
       members: members.map((member) => memberJson(ctx, member)),
       labels: labelsForProject(db, project.id).map(labelJson),
-      columns: loadBoard(ctx, project.id),
+      columns: loadBoard(ctx, board.id),
     };
+  });
+
+  app.post('/api/projects/:id/boards', async (req) => {
+    const { user } = requireAuth(req);
+    const projectId = assertUuid((req.params as { id?: string }).id, 'project');
+    requireProject(db, projectId, user.id);
+    const body = parseBody(
+      z.object({ name: z.string().trim().min(1).max(80), description: z.string().max(2000).optional() }),
+      req.body,
+    );
+    if (projectBoards(db, projectId).length >= MAX_BOARDS)
+      throw conflict(`Un progetto può avere al massimo ${MAX_BOARDS} bacheche`);
+    const board = createBoardRecord(
+      db,
+      projectId,
+      user.id,
+      sanitizePlainText(body.name, 80),
+      body.description === undefined ? '' : sanitizePlainText(body.description, 2000),
+    );
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(nowMs(), projectId);
+    return { board: boardJson(board) };
+  });
+
+  app.patch('/api/board/boards/:id', async (req) => {
+    const { user } = requireAuth(req);
+    const id = assertUuid((req.params as { id?: string }).id, 'board');
+    const board = requireBoard(db, id, user.id);
+    const body = parseBody(
+      z.object({
+        name: z.string().trim().min(1).max(80).optional(),
+        description: z.string().max(2000).optional(),
+        position: z.number().int().min(0).max(MAX_BOARDS).optional(),
+      }),
+      req.body,
+    );
+    if (body.name === undefined && body.description === undefined && body.position === undefined)
+      throw badRequest('Nessuna modifica richiesta');
+    const now = nowMs();
+    withTransaction(db, () => {
+      if (body.name !== undefined) {
+        db.prepare('UPDATE project_boards SET name = ?, updated_at = ? WHERE id = ?').run(
+          sanitizePlainText(body.name, 80),
+          now,
+          id,
+        );
+      }
+      if (body.description !== undefined) {
+        db.prepare('UPDATE project_boards SET description = ?, updated_at = ? WHERE id = ?').run(
+          sanitizePlainText(body.description, 2000),
+          now,
+          id,
+        );
+      }
+      if (body.position !== undefined) {
+        const rows = db
+          .prepare('SELECT id FROM project_boards WHERE project_id = ? ORDER BY position ASC, created_at ASC')
+          .all(board.project_id) as Array<{ id: string }>;
+        const ids = rows.map((row) => row.id).filter((boardId) => boardId !== id);
+        ids.splice(Math.max(0, Math.min(body.position, ids.length)), 0, id);
+        ids.forEach((boardId, position) => {
+          db.prepare('UPDATE project_boards SET position = ? WHERE id = ?').run(position, boardId);
+        });
+      }
+      db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, board.project_id);
+    });
+    return { board: boardJson(requireBoard(db, id, user.id)) };
+  });
+
+  app.delete('/api/board/boards/:id', async (req) => {
+    const { user } = requireAuth(req);
+    const id = assertUuid((req.params as { id?: string }).id, 'board');
+    const board = requireBoard(db, id, user.id);
+    if (board.role !== 'owner') throw forbidden('Solo il proprietario del progetto può eliminare una bacheca');
+    if (projectBoards(db, board.project_id).length <= 1)
+      throw conflict('Il progetto deve mantenere almeno una bacheca');
+    db.prepare('DELETE FROM project_boards WHERE id = ?').run(id);
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(nowMs(), board.project_id);
+    return { ok: true };
   });
 
   app.patch('/api/projects/:id', async (req) => {
@@ -809,9 +966,23 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     const id = assertUuid((req.params as { id?: string }).id, 'project');
     const project = requireProjectOwner(db, id, user.id);
     const memberIds = projectMembers(db, id).map((member) => member.user_id);
+    const projectFiles = db.prepare('SELECT * FROM files WHERE project_id = ?').all(id) as unknown as Array<{
+      id: string;
+      storage_path: string | null;
+    }>;
+    for (const file of projectFiles) {
+      if (file.storage_path) await removeBlobIfExists(file.storage_path);
+      const versions = db.prepare('SELECT storage_path FROM file_versions WHERE file_id = ?').all(file.id) as Array<{
+        storage_path: string;
+      }>;
+      for (const version of versions) await removeBlobIfExists(version.storage_path);
+    }
     withTransaction(db, () => {
+      db.prepare('DELETE FROM project_boards WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM board_columns WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM board_labels WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM project_notes WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM files WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM project_members WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     });
@@ -924,27 +1095,45 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
   app.post('/api/board/columns', async (req) => {
     const { user } = requireAuth(req);
     const body = parseBody(
-      z.object({ projectId: z.string().uuid(), title: z.string().trim().min(1).max(80) }),
+      z.object({
+        boardId: z.string().uuid().optional(),
+        projectId: z.string().uuid().optional(),
+        title: z.string().trim().min(1).max(80),
+      }),
       req.body,
     );
-    const project = requireProject(db, body.projectId, user.id);
-    const count = db.prepare('SELECT COUNT(*) AS n FROM board_columns WHERE project_id = ?').get(project.id) as {
+    let board: BoardRow & { role: 'owner' | 'member' };
+    if (body.boardId) {
+      board = requireBoard(db, body.boardId, user.id);
+    } else if (body.projectId) {
+      const project = requireProject(db, body.projectId, user.id);
+      board = { ...ensureProjectBoard(db, project.id, project.owner_id).board, role: project.role };
+    } else {
+      throw badRequest('Indica la bacheca di destinazione');
+    }
+    const count = db.prepare('SELECT COUNT(*) AS n FROM board_columns WHERE board_id = ?').get(board.id) as {
       n: number;
     };
     if (Number(count.n) >= MAX_COLUMNS) throw conflict(`Puoi creare al massimo ${MAX_COLUMNS} colonne`);
     const id = newId();
     const now = nowMs();
+    const owner = db.prepare('SELECT owner_id FROM projects WHERE id = ?').get(board.project_id) as {
+      owner_id: string;
+    };
     db.prepare(
-      'INSERT INTO board_columns (id, owner_id, project_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO board_columns (id, owner_id, project_id, board_id, title, position, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       id,
-      project.owner_id,
-      project.id,
+      owner.owner_id,
+      board.project_id,
+      board.id,
       sanitizePlainText(body.title, 80),
-      nextColumnPosition(db, project.id),
+      nextColumnPosition(db, board.id),
+      user.id,
       now,
       now,
     );
+    db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, board.project_id);
     return { column: { ...columnJson(requireColumn(db, id, user.id)), cards: [] } };
   });
 
@@ -970,8 +1159,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
       }
       if (body.position !== undefined) {
         const rows = db
-          .prepare('SELECT id FROM board_columns WHERE project_id = ? ORDER BY position ASC, created_at ASC')
-          .all(column.project_id) as Array<{ id: string }>;
+          .prepare('SELECT id FROM board_columns WHERE board_id = ? ORDER BY position ASC, created_at ASC')
+          .all(column.board_id) as Array<{ id: string }>;
         const ids = rows.map((row) => row.id).filter((columnId) => columnId !== id);
         const index = Math.max(0, Math.min(body.position, ids.length));
         ids.splice(index, 0, id);
@@ -1076,9 +1265,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     if (body.columnId !== undefined) {
       const targetColumn = requireColumn(db, targetColumnId, user.id);
       if (targetColumn.project_id !== card.project_id) throw forbidden('La scheda appartiene a un altro progetto');
+      if (targetColumn.board_id !== card.board_id) throw forbidden('La scheda appartiene a un’altra bacheca');
       if (body.status === undefined) targetStatus = statusForColumnTitle(targetColumn.title) ?? card.status;
     } else if (body.status !== undefined) {
-      const mappedColumn = columnIdForStatus(db, card.project_id, body.status);
+      const mappedColumn = columnIdForStatus(db, card.board_id, body.status);
       if (mappedColumn) targetColumnId = mappedColumn;
     }
     const targetChanged = targetColumnId !== card.column_id;
@@ -1315,6 +1505,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     const file = getFile(db, body.fileId);
     if (file?.kind !== 'file' || file.deleted_at !== null || file.scan_status !== 'clean')
       throw notFound('File non trovato');
+    if (file.project_id && file.project_id !== card.project_id) throw notFound('File non trovato');
     if (!canRead(db, file, user.id)) throw notFound('File non trovato');
     if (attachmentCount(db, id) >= MAX_ATTACHMENTS_PER_CARD)
       throw conflict(`Puoi allegare al massimo ${MAX_ATTACHMENTS_PER_CARD} file`);
@@ -1329,8 +1520,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: AppContext): void
     shareAttachmentWithProject(ctx, card.project_id, file);
     const row = db
       .prepare(
-        `SELECT a.id, a.card_id, a.file_id, a.created_by, a.created_at, f.name, f.mime, f.size
-         FROM board_card_attachments a JOIN files f ON f.id = a.file_id WHERE a.id = ?`,
+        `SELECT a.id, a.card_id, a.file_id, a.created_by, a.created_at, f.name, f.mime, f.size,
+                u.username AS creator_username, u.display_name AS creator_display_name
+         FROM board_card_attachments a JOIN files f ON f.id = a.file_id
+         LEFT JOIN users u ON u.id = a.created_by WHERE a.id = ?`,
       )
       .get(attachmentId) as AttachmentRow;
     return { attachment: attachmentJson(row), attachmentCount: attachmentCount(db, id) };

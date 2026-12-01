@@ -15,6 +15,7 @@ interface Task {
   id: string;
   file: File;
   parentId: string | null;
+  projectId: string | null;
   status: 'queued' | 'hashing' | 'uploading' | 'done' | 'error';
   progress: number;
   hash: string | null;
@@ -30,6 +31,28 @@ interface Task {
 let tray: HTMLElement | null = null;
 const tasks: Task[] = [];
 let running = false;
+let cleanupTimer: number | null = null;
+
+function cancelTrayCleanup(): void {
+  if (cleanupTimer === null) return;
+  window.clearTimeout(cleanupTimer);
+  cleanupTimer = null;
+}
+
+function scheduleTrayCleanup(): void {
+  cancelTrayCleanup();
+  cleanupTimer = window.setTimeout(
+    () => {
+      cleanupTimer = null;
+      if (tasks.some((task) => task.status === 'queued' || task.status === 'hashing' || task.status === 'uploading'))
+        return;
+      tray?.remove();
+      tray = null;
+      tasks.length = 0;
+    },
+    tasks.some((task) => task.status === 'error') ? 7000 : 4000,
+  );
+}
 
 function ensureTray(): HTMLElement {
   if (!tray) {
@@ -54,7 +77,7 @@ function updateTask(task: Task): void {
   task.cancelButton.hidden = task.status !== 'queued' && task.status !== 'error';
 }
 
-function buildTask(file: File, parentId: string | null): Task {
+function buildTask(file: File, parentId: string | null, projectId: string | null = null): Task {
   const bar = h('span', { style: { width: '0%' } });
   const label = h('span', { class: 'muted', text: t('qs.queued') });
   const cancelButton = h(
@@ -83,6 +106,7 @@ function buildTask(file: File, parentId: string | null): Task {
     id: crypto.randomUUID(),
     file,
     parentId,
+    projectId,
     status: 'queued',
     progress: 0,
     hash: null,
@@ -100,6 +124,7 @@ function buildTask(file: File, parentId: string | null): Task {
       task.statusMessage = t('qs.cancelled');
       task.label.textContent = task.statusMessage;
       task.cancelButton.hidden = true;
+      scheduleTrayCleanup();
     }
   });
   return task;
@@ -120,20 +145,28 @@ async function runTask(task: Task): Promise<UploadedFile | null> {
     task.hash = hash;
     if (task.cancelRequested) return null;
     task.status = 'uploading';
-    const item = await uploadFile(task.file, task.parentId, hash, (fraction) => {
-      task.progress = 0.3 + fraction * 0.7;
-      updateTask(task);
-    });
+    const item = await uploadFile(
+      task.file,
+      task.parentId,
+      hash,
+      (fraction) => {
+        task.progress = 0.3 + fraction * 0.7;
+        updateTask(task);
+      },
+      task.projectId,
+    );
     task.result = item;
     task.status = 'done';
     task.progress = 1;
     updateTask(task);
+    scheduleTrayCleanup();
     emit(events.filesChanged);
     return item;
   } catch (error) {
     task.status = 'error';
     task.statusMessage = error instanceof Error ? error.message : t('files.uploadFailed');
     updateTask(task);
+    scheduleTrayCleanup();
     toast(`${task.file.name}: ${task.statusMessage}`, 'error');
     return null;
   }
@@ -151,25 +184,19 @@ async function pump(): Promise<void> {
     }
   } finally {
     running = false;
-    const active = tasks.some(
-      (task) => task.status === 'queued' || task.status === 'hashing' || task.status === 'uploading',
-    );
-    if (!active) {
-      window.setTimeout(() => {
-        if (tasks.every((task) => task.status === 'done')) {
-          tray?.remove();
-          tray = null;
-          tasks.length = 0;
-        }
-      }, 3500);
-    }
+    scheduleTrayCleanup();
   }
 }
 
-export function enqueueUploads(files: File[], parentId: string | null): Promise<Array<UploadedFile | null>> {
+export function enqueueUploads(
+  files: File[],
+  parentId: string | null,
+  projectId: string | null = null,
+): Promise<Array<UploadedFile | null>> {
   if (files.length === 0) return Promise.resolve([]);
+  cancelTrayCleanup();
   const trayElement = ensureTray();
-  const created = files.map((file) => buildTask(file, parentId));
+  const created = files.map((file) => buildTask(file, parentId, projectId));
   for (const task of created) {
     trayElement.append(task.element);
     tasks.push(task);
@@ -202,9 +229,15 @@ export function enqueueUploads(files: File[], parentId: string | null): Promise<
   );
 }
 
-export async function uploadAndWait(file: File, parentId: string | null, sha256?: string): Promise<UploadedFile> {
+export async function uploadAndWait(
+  file: File,
+  parentId: string | null,
+  sha256?: string,
+  projectId: string | null = null,
+): Promise<UploadedFile> {
+  cancelTrayCleanup();
   const trayElement = ensureTray();
-  const task = buildTask(file, parentId);
+  const task = buildTask(file, parentId, projectId);
   task.hash = sha256 ?? null;
   trayElement.append(task.element);
   tasks.push(task);

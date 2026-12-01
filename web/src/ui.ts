@@ -123,6 +123,10 @@ const ICONS: Record<string, string> = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8h.01"/>',
   checkSquare: '<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m8 12 2.5 2.5L16 9"/>',
+  pencil: '<path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m14 6 4 4"/>',
+  briefcase:
+    '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M8 7V5.2A1.2 1.2 0 0 1 9.2 4h5.6A1.2 1.2 0 0 1 16 5.2V7M3 12h18"/>',
+  note: '<path d="M6 3h9l4 4v14H6Z"/><path d="M15 3v4h4M9 11h7M9 15h7M9 18h4"/>',
 };
 
 export function icon(name: string, size = 18): HTMLElement {
@@ -265,6 +269,7 @@ export interface ModalOptions {
   actions?: ModalAction[];
   wide?: boolean;
   className?: string;
+  dismissOnBackdrop?: boolean;
   onClose?: () => void;
 }
 
@@ -328,7 +333,7 @@ export function openModal(options: ModalOptions): OpenModal {
     {
       class: 'modal-backdrop',
       onclick: (event: MouseEvent) => {
-        if (event.target === backdrop) close();
+        if (event.target === backdrop && options.dismissOnBackdrop !== false) close();
       },
     },
     modal,

@@ -19,10 +19,29 @@ export function ensureUserDir(config: Config, ownerId: string): string {
   return dir;
 }
 
+function projectDir(config: Config, projectId: string): string {
+  assertUuid(projectId, 'project');
+  const dir = path.join(config.filesDir, 'projects', projectId);
+  if (path.dirname(path.dirname(dir)) !== config.filesDir) throw new Error('Invalid project storage root');
+  return dir;
+}
+
+export function ensureProjectDir(config: Config, projectId: string): string {
+  const dir = projectDir(config, projectId);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 export function blobPath(config: Config, ownerId: string, fileId: string, version: number): string {
   assertUuid(fileId, 'file');
   if (!Number.isSafeInteger(version) || version < 1) throw new Error('Invalid version');
   return path.join(userDir(config, ownerId), `${fileId}.v${version}.enc`);
+}
+
+export function projectBlobPath(config: Config, projectId: string, fileId: string, version: number): string {
+  assertUuid(fileId, 'file');
+  if (!Number.isSafeInteger(version) || version < 1) throw new Error('Invalid version');
+  return path.join(projectDir(config, projectId), `${fileId}.v${version}.enc`);
 }
 
 export function uploadDir(config: Config, uploadId: string): string {

@@ -13,6 +13,7 @@ import { renderCalls } from './calls.js';
 import { renderChat } from './chat.js';
 import { renderFiles } from './files.js';
 import { renderHelp } from './help.js';
+import { renderProjects } from './projects.js';
 import { renderSettings } from './settings.js';
 import type { View } from './types.js';
 
@@ -23,6 +24,7 @@ let storageBarAnimated = false;
 const NAV = [
   { key: 'files', path: '/files', icon: 'files', label: 'nav.files' },
   { key: 'favorites', path: '/favorites', icon: 'star', label: 'nav.favorites' },
+  { key: 'projects', path: '/projects', icon: 'briefcase', label: 'nav.projects' },
   { key: 'board', path: '/board', icon: 'kanban', label: 'nav.board' },
   { key: 'chat', path: '/chat', icon: 'chat', label: 'nav.chat' },
   { key: 'calls', path: '/calls', icon: 'phone', label: 'nav.calls' },
@@ -36,6 +38,7 @@ const BOTTOM_NAV = [
 ];
 
 function sectionFor(path: string): string {
+  if (path.startsWith('/projects')) return 'projects';
   if (path.startsWith('/board')) return 'board';
   if (path.startsWith('/chat')) return 'chat';
   if (path.startsWith('/calls')) return 'calls';
@@ -51,9 +54,14 @@ function sectionFor(path: string): string {
 function renderView(path: string): View {
   const params = new URLSearchParams(location.search);
   const section = sectionFor(path);
+  if (section === 'projects') {
+    const match = /^\/projects\/([0-9a-f-]{36})/i.exec(path);
+    return renderProjects({ projectId: match?.[1] });
+  }
   if (section === 'board') {
     return renderBoard({
       projectId: params.get('project') ?? undefined,
+      boardId: params.get('board') ?? undefined,
       cardId: params.get('card') ?? undefined,
     });
   }

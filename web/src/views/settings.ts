@@ -786,7 +786,7 @@ export function renderSettings(): View {
 
   const mcpSetupMessage = (token: string): string =>
     [
-      'Collega il server MCP "nimbus" e usalo per leggere e gestire la bacheca.',
+      'Collega il server MCP "nimbus" e usalo per leggere e gestire le bacheche e i tuoi file personali.',
       '',
       'Claude Code:',
       `claude mcp add --transport http --scope user nimbus ${mcpEndpoint} \\`,

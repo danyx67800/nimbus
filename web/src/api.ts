@@ -155,10 +155,11 @@ export async function createUpload(
   size: number,
   parentId: string | null,
   sha256: string,
+  projectId: string | null = null,
 ): Promise<UploadHandle> {
   return api<UploadHandle>('/api/uploads', {
     method: 'POST',
-    body: { name, parentId, size, sha256 },
+    body: { name, parentId, size, sha256, projectId },
   });
 }
 
@@ -252,8 +253,9 @@ export async function uploadFile(
   parentId: string | null,
   sha256: string,
   onProgress: (fraction: number) => void,
+  projectId: string | null = null,
 ): Promise<{ id: string; name: string; size: number; parentId: string | null }> {
-  const handle = await createUpload(file.name, file.size, parentId, sha256);
+  const handle = await createUpload(file.name, file.size, parentId, sha256, projectId);
   return pushChunks(handle, file, sha256, onProgress);
 }
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Config } from './config.js';
+import { newId, nowMs } from './util.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   parent_id TEXT,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('file', 'folder')),
   size INTEGER NOT NULL DEFAULT 0,
@@ -156,6 +158,7 @@ CREATE TABLE IF NOT EXISTS public_links (
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
   parent_id TEXT,
   name TEXT NOT NULL,
   size INTEGER NOT NULL,
@@ -276,6 +279,8 @@ CREATE TABLE IF NOT EXISTS projects (
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   chat_room_id TEXT REFERENCES chat_rooms(id) ON DELETE SET NULL,
+  used_bytes INTEGER NOT NULL DEFAULT 0,
+  quota_bytes INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -290,12 +295,35 @@ CREATE TABLE IF NOT EXISTS project_members (
 );
 CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
 
+CREATE TABLE IF NOT EXISTS project_boards (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  position INTEGER NOT NULL,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_notes (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS board_columns (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  board_id TEXT REFERENCES project_boards(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   position INTEGER NOT NULL,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -505,6 +533,67 @@ export function openDatabase(config: Config): Db {
       );
     }
     setMeta(db, 'schema_version', '6');
+    version = 6;
+  }
+  if (version < 7) {
+    const columns: Array<[string, string, string]> = [
+      ['files', 'project_id', 'TEXT REFERENCES projects(id) ON DELETE CASCADE'],
+      ['uploads', 'project_id', 'TEXT REFERENCES projects(id) ON DELETE CASCADE'],
+      ['projects', 'used_bytes', 'INTEGER NOT NULL DEFAULT 0'],
+      ['projects', 'quota_bytes', 'INTEGER NOT NULL DEFAULT 0'],
+      ['board_columns', 'board_id', 'TEXT REFERENCES project_boards(id) ON DELETE CASCADE'],
+    ];
+    for (const [table, column, definition] of columns) {
+      if (!hasColumn(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS files_project ON files(project_id, parent_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS uploads_project ON uploads(project_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS board_columns_board ON board_columns(board_id, position)');
+    db.exec('CREATE INDEX IF NOT EXISTS project_boards_project ON project_boards(project_id, position)');
+    db.exec('CREATE INDEX IF NOT EXISTS project_notes_project ON project_notes(project_id, updated_at DESC)');
+    db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS files_unique_project_name
+       ON files(project_id, IFNULL(parent_id, ''), name COLLATE NOCASE)
+       WHERE deleted_at IS NULL AND project_id IS NOT NULL`,
+    );
+    const projects = db.prepare('SELECT id, owner_id FROM projects').all() as Array<{
+      id: string;
+      owner_id: string;
+    }>;
+    for (const project of projects) {
+      let board = db.prepare('SELECT id FROM project_boards WHERE project_id = ? LIMIT 1').get(project.id) as
+        | { id: string }
+        | undefined;
+      if (!board) {
+        const boardId = newId();
+        const now = nowMs();
+        db.prepare(
+          'INSERT INTO project_boards (id, project_id, name, description, position, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)',
+        ).run(boardId, project.id, 'Bacheca', '', now, now);
+        board = { id: boardId };
+      }
+      db.prepare('UPDATE board_columns SET board_id = ? WHERE project_id = ? AND board_id IS NULL').run(
+        board.id,
+        project.id,
+      );
+    }
+    setMeta(db, 'schema_version', '7');
+    version = 7;
+  }
+  if (version < 8) {
+    if (!hasColumn(db, 'project_boards', 'created_by')) {
+      db.exec('ALTER TABLE project_boards ADD COLUMN created_by TEXT REFERENCES users(id) ON DELETE SET NULL');
+    }
+    if (!hasColumn(db, 'board_columns', 'created_by')) {
+      db.exec('ALTER TABLE board_columns ADD COLUMN created_by TEXT REFERENCES users(id) ON DELETE SET NULL');
+    }
+    db.exec(`UPDATE project_boards SET created_by = (
+      SELECT owner_id FROM projects WHERE projects.id = project_boards.project_id
+    ) WHERE created_by IS NULL`);
+    db.exec(`UPDATE board_columns SET created_by = COALESCE((
+      SELECT owner_id FROM projects WHERE projects.id = board_columns.project_id
+    ), owner_id) WHERE created_by IS NULL`);
+    setMeta(db, 'schema_version', '8');
   }
   return db;
 }
